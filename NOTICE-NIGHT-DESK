@@ -1,0 +1,23 @@
+Night Desk
+
+This layout is adapted from Pixel HQ and Herdr. Night Desk uses its own
+layout, theme, branding and module paths. The header and status bar were
+replaced with Night Desk implementations. Agent name storage, module
+references and the office scene were adapted for Night Desk.
+
+Pixel HQ, copyright (c) 2026 bnhan2710 (MIT, LICENSE-MIT):
+https://github.com/bnhan2710/pixel-hq
+Upstream attribution: https://github.com/bnhan2710/pixel-hq/blob/main/NOTICE.md
+Retained components include the terminal colors, space cards, pane
+nameplates, parts of the office scene, and the workspace switcher.
+
+The original Pixel HQ notice credits Pond Agents (MIT) for parts of its
+agent display: https://github.com/SimonBystromTableCheck/herdr-mods
+
+The layout geometry, tab bar, space list, and pane header derive in part from
+Herdr desktop (Apache License 2.0, LICENSE):
+https://github.com/herdrdev/herdr-app
+
+Night Desk uses this repository's files-transfer-windows module for Files,
+SFTP and SSH folder following. Its licenses and notices are in
+mods/files-transfer-windows/.

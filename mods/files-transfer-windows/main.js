@@ -11,10 +11,11 @@
 // English/Russian text.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input } from "gpui-base";
-import { spaces, panes, focused, run, exec, readTextFile, watchFolder, theme, settings, window, props, openOverlay, closeOverlay, shared, setShared, notify, hc, appHome, home, checking, pickFolder, layout } from "herdr";
+import { spaces, panes, focused, run, watchFolder, theme, settings, window, props, openOverlay, closeOverlay, shared, setShared, notify, hc, appHome, home, checking, pickFolder, layout } from "herdr";
 import ICONS from "./icons.js";
 import {browserPath,parentPath,joinPath,folderAddress,sortedEntries,modifiedLabel,matchesName,selectRows} from "./browser.js";
 import {win, winResult, normalize, jobPath, isWindowsPath} from "./windows.js";
+import {directSsh, exec, machineLabel, promptPath, readTextFile, sshProcess} from "./ssh.js";
 const windowsHost = () => window()?.platform === "windows";
 const windowsTarget = (on, path) => on ? isWindowsPath(path) : windowsHost();
 
@@ -91,6 +92,7 @@ JSON.stringify(out);`;
 
 // The ssh target behind a Herdr machine name (hc machine ls: "dev@host" or an ssh-config alias).
 async function sshTarget(machine) {
+  if (directSsh(machine)) return machineLabel(machine);
   const r = await hc(["machine", "ls", "--json"]);
   const m = JSON.parse(r.stdout || "{}").machines?.find(x => x.name === machine);
   if (!m?.target) throw new Error(`No ssh address for machine ${machine}`);
@@ -213,6 +215,14 @@ function location() {
   return { cwd: normalize(pane?.cwd || f?.cwd || space?.folder), on };
 }
 const key = () => JSON.stringify(location());
+const localTerminal = () => {
+  const terminal = focused()?.terminal;
+  return terminal && !terminal.includes("/") && !location().on ? terminal : null;
+};
+async function terminalInfo(args) {
+  const result = await hc(args);
+  return result.code === 0 ? JSON.parse(result.stdout) : null;
+}
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 const PER_FOLDER = 500, TOTAL = 5000;
 const DIR = "mods/files-transfer-windows";
@@ -282,14 +292,66 @@ export default class Files extends View {
     });
     cx.timer.every(1000, cx => this.poll(cx));
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
-    if(!checking()) this.refresh(cx);
+    if(!checking()) {
+      this.refresh(cx);
+      this.pollSsh(cx);
+      cx.timer.every(1200, cx => this.pollSsh(cx));
+    }
     cx.timer.every(10000, cx => this.refresh(cx));
   }
 
   viewLocation() {
     if(this.followTerminalEnabled===false&&this.pinnedLocation)return this.pinnedLocation;
+    if(this.ssh && this.ssh.terminal === localTerminal()) {
+      return { cwd: this.ssh.cwd, on: this.ssh.on };
+    }
     const base=location();
     return {...base,cwd:browserPath(base.cwd)};
+  }
+
+  pollSsh(cx) {
+    if (this.followTerminalEnabled === false || this.sshPolling) return;
+    const terminal = localTerminal();
+    if (!terminal) return;
+    this.sshPolling = true;
+    const stillFollowing = () => this.followTerminalEnabled !== false && localTerminal() === terminal;
+    cx.spawn(async cx => {
+      try {
+        const info = await terminalInfo(["get", "--json", terminal]);
+        if (!info || !stillFollowing()) return;
+        const connection = sshProcess(info);
+        if (!connection) {
+          if (this.ssh?.terminal === terminal) {
+            this.ssh = null;
+            this.refresh(cx);
+            cx.notify();
+          }
+          return;
+        }
+        const old = this.ssh;
+        const same = old?.terminal === terminal && old.pid === connection.pid && old.on === connection.on;
+        let serverHome = same ? old.serverHome : null;
+        let retryHomeAfter = same ? old.retryHomeAfter : 0;
+        if (!serverHome && Date.now() >= retryHomeAfter) {
+          const result = await exec("printenv", ["HOME"], {on: connection.on}).catch(() => null);
+          const path = result?.stdout.trim();
+          if (result?.code === 0 && /^\/[^\x00-\x1f]*$/.test(path)) serverHome = path;
+          retryHomeAfter = Date.now() + 10000;
+        }
+        if (!stillFollowing()) return;
+        const screen = await terminalInfo(["read", "--json", terminal]).catch(() => null);
+        if (!stillFollowing()) return;
+        const lastPrompt = promptPath(screen?.text, serverHome, connection.on) || (same ? old.lastPrompt : null);
+        const cwd = browserPath(lastPrompt || serverHome || "/");
+        this.ssh = { ...connection, terminal, cwd, serverHome, lastPrompt, retryHomeAfter };
+        if (this.viewKey() !== this.context) {
+          this.refresh(cx);
+          cx.notify();
+        }
+      } catch {
+        // The core can be busy or the terminal can have closed during the read.
+      } finally { this.sshPolling = false; }
+    });
   }
 
   initBrowserInputs(cx) {
@@ -367,7 +429,7 @@ export default class Files extends View {
   }
 
   openTerminal(){
-    if(!this.root||this.error||this.loading)return;
+    if(!this.root||this.error||this.loading||directSsh(this.on))return;
     const candidates=spaces().filter(space=>(space.machine??null)===(this.on??null));
     const space=candidates.find(space=>space.active)||candidates[0];
     if(space){run("tab.new",{space:space.id,folder:this.root});return;}
@@ -495,7 +557,7 @@ export default class Files extends View {
   }
   followTerminal(cx){
     this.originKey=key();this.followTerminalEnabled=true;this.pinnedLocation=null;this.history=[];
-    this.show(null);this.selected=null;this.refresh(cx);cx.notify();
+    this.show(null);this.selected=null;this.pollSsh(cx);this.refresh(cx);cx.notify();
   }
   toggleTerminalFollow(cx){
     if(this.followTerminalEnabled!==false){
@@ -632,7 +694,7 @@ export default class Files extends View {
   // Shows the file in the paired Preview Plus; false when it isn't paired or isn't for it.
   handoff(path, cx) {
     const stack = props()?.previewStack, markdown = PP_MARKDOWN.test(path);
-    if (!stack || (!markdown && !PP_MEDIA.test(path))) return false;
+    if (!stack || directSsh(this.on) || (!markdown && !PP_MEDIA.test(path))) return false;
     const abs = `${this.root}/${path}`, on = this.on ?? null, root = this.root;
     const go = (target) => {
       const f = focused(), space = f?.space ?? spaces().find(s => s.active)?.id;
@@ -1214,14 +1276,15 @@ export default class Files extends View {
   browserPane(t,dark){
     const showDate=!this.split || (this.size?.width??740)>650;
     const selected=this.selectedEntries();
+    const machine=machineLabel(this.on);
     const address=this.on
       ? h_flex().gap(6).items_center()
-          .child(div().max_w(100).truncate().text_size(10).text_color(t.muted).tooltip(this.on).child(this.on))
+          .child(div().max_w(100).truncate().text_size(10).text_color(t.muted).tooltip(machine).child(machine))
           .child(div().flex_1().min_w(0).child(this.inputBox(this.pathInput,t)))
       : this.inputBox(this.pathInput,t);
     const pane=v_flex().flex_1().h_full().min_w(0).min_h(0)
       .when(!!this.split,el=>el.child(h_flex().h(29).flex_none().items_center().px(8).bg(t.surface)
-        .child(div().flex_1().min_w(0).truncate().text_size(11).child(this.on?"Remote · "+this.on:"This PC"))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).child(machine?"Remote · "+machine:"This PC"))
         .child(this.navButton("files-split-download","← Download","Send selected files to the left folder",
           selected.length>0&&!!this.local.root&&!this.local.loading&&!this.error,
           (_e,cx)=>this.queueDownloads(selected,this.root,this.on,cx,this.local.root),t))))
@@ -1354,7 +1417,7 @@ export default class Files extends View {
     this.take(cx);
     if (!checking() && this.viewKey() !== this.context) this.refresh(cx);
     const t = theme(), dark = Boolean(settings().dark);
-    const canOpenTerminal=!!this.root&&!this.error&&!this.loading;
+    const canOpenTerminal=!!this.root&&!this.error&&!this.loading&&!directSsh(this.on);
     const previewOpen=Boolean(this.file);
     const activeJobs=this.jobs.filter(job=>["queued","starting","running","cancelling","finalizing"].includes(job.state)).length;
     return v_flex().id("files").track_focus(this.keys).size_full().min_h(0)
@@ -1390,7 +1453,7 @@ export default class Files extends View {
         .child(this.navButton("files-nav-terminal","터미널 위치",this.followTerminalEnabled!==false?"ON: 터미널 위치를 따라갑니다. 클릭하면 현재 폴더에 고정합니다.":"OFF: 현재 폴더에 고정되어 있습니다. 클릭하면 터미널 위치로 이동해 다시 따라갑니다.",true,(_e,cx)=>this.toggleTerminalFollow(cx),t,this.followTerminalEnabled!==false))
         .child(div().flex_1())
         .child(this.navButton("files-open-terminal",svg(DIR+"/terminal.svg").size(16).text_color(canOpenTerminal?t.accent:t.dim),
-          "Open a terminal in this folder",canOpenTerminal,()=>this.openTerminal(),t))
+          directSsh(this.on)?"Use your existing SSH terminal":"Open a terminal in this folder",canOpenTerminal,()=>this.openTerminal(),t))
         .when(windowsHost(),el=>el.child(this.navButton("files-download-settings","↓ Settings","Remember a local download folder",!!this.root,
           ()=>this.openDownloadSettings(),t)))
         .child(this.navButton("files-nav-refresh","↻","새로고침",!this.loading,(_e,cx)=>{this.refresh(cx);cx.notify();},t)))

@@ -4,6 +4,10 @@ Windows file-transfer mod for Herdr. Uses OpenSSH scp (SFTP by default with mode
 
 Windows adaptation of [Files Transfer by vladimiryakimenko](https://github.com/vladimiryakimenko/herdr-files-transfer), based on File Icons and Herdr's built-in Files panel. Modified 2026-11-17; see NOTICE. Not an official Herdr release.
 
+## Night Desk layout
+
+The [Night Desk guide](NIGHT-DESK.md) shows how to install the complete Herdr layout and this Files module together using `install-night-desk.ps1`. For the Files-only installation, use `install-windows.ps1` below.
+
 ## What it adds
 
 - Explorer-style folder navigation: click a folder to enter it, with Back / Up / Terminal folder / Refresh at the top.
@@ -15,6 +19,7 @@ Windows adaptation of [Files Transfer by vladimiryakimenko](https://github.com/v
 - **↓ Settings** remembers a local download folder per machine or Git project. The selected left folder takes priority in Split view.
 - Modification dates from Windows and remote POSIX hosts are displayed in the local computer's timezone. Unknown dates sort last.
 - Terminal folder tracking defaults to ON. Entering a folder, going Up or Back turns it OFF and pins both the folder and its machine, even when another terminal is selected. Click Terminal folder OFF to turn tracking ON and jump to the current terminal location. Clicking ON explicitly also allows pinning the current location. Browsing never changes the terminal directory.
+- In a local Herdr terminal, `ssh user@host` and `ssh alias` also follow the connected POSIX server. Files starts at the remote home and follows prompts such as `user@host:~/project$` after `cd`. With a custom prompt that omits the path, Files keeps the last folder it could identify. `exit` returns the panel to the local shell while tracking is on.
 
 - Right-click file/folder → download to the Windows Downloads known folder.
 - Copy files/folders in Explorer, then Ctrl+V or Paste into this folder in Files.
@@ -40,8 +45,10 @@ Return to the old layout in Settings → Look. No EXE build is needed.
 
 ## Remote connections
 
-Use machines already connected in Herdr through SSH (with herdr-core), and configure
-non-interactive OpenSSH key/agent authentication. Transfers use the machine's SSH alias
+Files supports machines connected through Herdr (with herdr-core) and plain SSH sessions
+opened in a local terminal. Plain SSH following requires a known host key and non-interactive
+OpenSSH key/agent authentication. Put connection options such as a custom port or identity
+in an OpenSSH config alias for this mode. Transfers use the corresponding SSH target
 and Windows `scp.exe` with BatchMode=yes. A host that only offers SFTP, without a shell
 or Herdr connection, cannot be added as a standalone SFTP session by this mod.
 

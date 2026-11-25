@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Project Codex subagent metadata for named local Herdr terminals."""
+import itertools
+import json
+import os
+import re
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+
+def read_only(path):
+    return closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.5))
+
+
+def child_status(turn, edge):
+    status = {"inProgress": "working", "completed": "done", "failed": "failed",
+              "interrupted": "stopped"}.get(turn, "idle")
+    return "stopped" if edge == "closed" and status in ("working", "idle") else status
+
+
+def folder_key(value):
+    path = str(value or "").replace("\\", "/").removeprefix("//?/").rstrip("/")
+    return path.casefold() if os.name == "nt" else path
+
+
+def title_key(value):
+    return re.sub(r"^[\u2800-\u28ff✦✧⚡●◌\s]+", "", str(value or "")).strip().casefold()
+
+
+def roots_for(state, targets):
+    by_title = {}
+    for thread, cwd, name, title in state.execute(
+        "SELECT id,cwd,name,title FROM threads WHERE archived=0 AND coalesce(thread_source,'')!='subagent'"
+    ):
+        for label in {title_key(name), title_key(title)} - {""}:
+            by_title.setdefault((folder_key(cwd), label), set()).add(thread)
+
+    for target in targets:
+        full = title_key(target.get("title"))
+        folder = folder_key(target.get("cwd"))
+        title = full.rsplit(" | ", 1)[0]
+        matches = by_title.get((folder, full), set()) | by_title.get((folder, title), set())
+        if folder and len(matches) == 1:
+            yield target, next(iter(matches))
+
+
+def recorded_task(path, home):
+    if not path:
+        return ""
+    try:
+        transcript = Path(path).resolve()
+        if not transcript.is_relative_to(home / "sessions"):
+            return ""
+        with transcript.open(encoding="utf-8") as file:
+            for line in itertools.islice(file, 48):
+                event = json.loads(line)
+                item = event.get("payload") or {}
+                if event.get("type") != "response_item" or item.get("role") != "user":
+                    continue
+                kinds = (item.get("internal_chat_message_metadata_passthrough") or {}).get("content_item_kinds") or []
+                for kind, part in zip(kinds, item.get("content") or []):
+                    if kind == "user.text" and part.get("text"):
+                        return part["text"]
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def children_for(state, history, root, home):
+    entries = state.execute("""
+        SELECT t.id,t.agent_nickname,t.agent_path,t.agent_role,t.rollout_path,e.status
+        FROM thread_spawn_edges e JOIN threads t ON t.id=e.child_thread_id
+        WHERE e.parent_thread_id=? ORDER BY t.updated_at_ms DESC,t.id DESC
+    """, (root,))
+    working, recent = [], []
+    for thread, nick, path, role, rollout, edge in entries:
+        turn = history.execute("""
+            SELECT status FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1
+        """, (thread,)).fetchone()
+        status = child_status(turn[0] if turn else None, edge)
+        if status != "working" and len(recent) >= 8:
+            continue
+        label = (path or "").rsplit("/", 1)[-1].replace("_", " ")
+        task = " ".join((recorded_task(rollout, home) or label or role or "").split())
+        child = {"id": thread, "name": nick or label or "Subagent", "task": task[:220], "status": status}
+        (working if status == "working" else recent).append(child)
+    return working + recent
+
+
+def read_families(home, targets):
+    state_file = home / "state_5.sqlite"
+    history_file = home / "thread_history_1.sqlite"
+    if not state_file.is_file() or not history_file.is_file():
+        return {}
+    with read_only(state_file) as state, read_only(history_file) as history:
+        families = {}
+        for target, root in roots_for(state, targets):
+            children = children_for(state, history, root, home)
+            if children:
+                families[target["address"]] = {"title": target["title"], "cwd": target["cwd"],
+                                                "root": root, "children": children}
+        return families
+
+
+def assistant_message(history, child, turn, final_item):
+    if final_item:
+        row = history.execute("""
+            SELECT item_json FROM thread_items
+            WHERE thread_id=? AND turn_id=? AND item_id=? AND item_type='agentMessage'
+        """, (child, turn, final_item)).fetchone()
+        if row:
+            text = json.loads(row[0]).get("text")
+            if isinstance(text, str) and text.strip():
+                return text, True
+
+    latest = ""
+    for raw, in history.execute("""
+        SELECT item_json FROM thread_items
+        WHERE thread_id=? AND turn_id=? AND item_type='agentMessage'
+        ORDER BY rollout_ordinal DESC LIMIT 20
+    """, (child, turn)):
+        item = json.loads(raw)
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if item.get("phase") == "final_answer":
+            return text, True
+        if not latest:
+            latest = text
+    return latest, False
+
+
+def read_result(home, parent, child, turn_id=None):
+    state_file = home / "state_5.sqlite"
+    history_file = home / "thread_history_1.sqlite"
+    if not state_file.is_file() or not history_file.is_file():
+        return None
+    with read_only(state_file) as state, read_only(history_file) as history:
+        is_main = parent == child and turn_id is not None
+        if is_main:
+            row = state.execute("""
+                SELECT coalesce(nullif(name,''), nullif(title,''), 'Codex') FROM threads
+                WHERE id=? AND coalesce(thread_source,'')!='subagent'
+            """, (parent,)).fetchone()
+            identity = (row[0], None, None, None, "open") if row else None
+        else:
+            identity = state.execute("""
+            SELECT t.agent_nickname,t.agent_path,t.agent_role,t.rollout_path,e.status
+            FROM thread_spawn_edges e JOIN threads t ON t.id=e.child_thread_id
+            WHERE e.parent_thread_id=? AND e.child_thread_id=?
+            """, (parent, child)).fetchone()
+        if not identity:
+            return None
+        nick, path, role, rollout, edge = identity
+        label = (path or "").rsplit("/", 1)[-1].replace("_", " ")
+        task = recorded_task(rollout, home) or label or role or ""
+        turn = history.execute("""
+            SELECT turn_id,status,final_agent_item_id FROM thread_turns
+            WHERE thread_id=? AND (? IS NULL OR turn_id=?) ORDER BY rollout_ordinal DESC LIMIT 1
+        """, (child, turn_id, turn_id)).fetchone()
+        if turn_id and not turn:
+            return None
+        status = child_status(turn[1] if turn else None, edge)
+        text, final = assistant_message(history, child, turn[0], turn[2]) if turn else ("", False)
+        limit = 64000
+        return {"name": nick or label or "Subagent", "task": task[:limit], "status": status,
+                "text": text[:limit], "final": final and status == "done",
+                "resultId": f"{child}:{turn[0]}" if turn else None,
+                "truncated": len(text) > limit or len(task) > limit}
+
+
+def read_inbox(home, request):
+    state_file = home / "state_5.sqlite"
+    history_file = home / "thread_history_1.sqlite"
+    tracked = dict(request.get("tracked") or {})
+    if not state_file.is_file() or not history_file.is_file():
+        return {"tracked": tracked, "groups": []}
+    groups = {}
+    with read_only(state_file) as state, read_only(history_file) as history:
+        for target, root in roots_for(state, request.get("targets", [])):
+            tracked[root] = {"address": target["address"], "space": target.get("space") or ""}
+        for root, metadata in tracked.items():
+            primary = state.execute("""
+                SELECT coalesce(nullif(name,''), nullif(title,''), 'Codex') FROM threads
+                WHERE id=? AND coalesce(thread_source,'')!='subagent'
+            """, (root,)).fetchone()
+            if not primary:
+                continue
+            title = primary[0]
+            children = state.execute("""
+                SELECT t.id,t.agent_nickname,t.agent_path FROM thread_spawn_edges edge
+                JOIN threads t ON t.id=edge.child_thread_id WHERE edge.parent_thread_id=?
+            """, (root,))
+            for thread, nick, path in itertools.chain([(root, title, None)], children):
+                name = nick or (path or "").rsplit("/", 1)[-1] or "Subagent"
+                for turn, root_turn, completed, preview in history.execute("""
+                    SELECT r.turn_id,r.root_turn_id,r.completed_at,substr(json_extract(i.item_json,'$.text'),1,180)
+                    FROM thread_turns r JOIN thread_items i ON i.thread_id=r.thread_id AND i.turn_id=r.turn_id
+                         AND i.item_id=r.final_agent_item_id AND i.item_type='agentMessage'
+                    WHERE r.thread_id=? AND r.status='completed' AND r.completed_at IS NOT NULL
+                """, (thread,)):
+                    text = " ".join((preview or "").split())
+                    if not text:
+                        continue
+                    group_id = f"{root}:{root_turn if thread != root and root_turn else turn}"
+                    group = groups.setdefault(group_id, {"id": group_id, "root": root, "title": title,
+                        "space": metadata.get("space") or "", "address": metadata.get("address") or root, "results": []})
+                    group["results"].append({"id": f"{thread}:{turn}", "child": thread, "turn": turn,
+                        "name": name, "at": completed, "preview": text})
+    for group in groups.values():
+        group["results"].sort(key=lambda row: (row["child"] != group["root"], -row["at"], row["id"]))
+        group["at"] = max(row["at"] for row in group["results"])
+    return {"tracked": tracked, "groups": sorted(groups.values(), key=lambda group: (-group["at"], group["id"]))}
+
+
+if __name__ == "__main__":
+    base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+    if sys.argv[1] == "result":
+        turn = sys.argv[4] if len(sys.argv) > 4 else None
+        result = read_result(base, sys.argv[2], sys.argv[3], turn)
+    elif sys.argv[1] == "inbox":
+        result = read_inbox(base, json.loads(sys.argv[2]))
+    else:
+        result = read_families(base, json.loads(sys.argv[1]))
+    print(json.dumps(result))
