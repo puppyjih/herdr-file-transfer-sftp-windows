@@ -10,7 +10,7 @@ set "copytool=%SystemRoot%\System32\robocopy.exe"
 set "app=%LOCALAPPDATA%\Programs\herdr-app\herdr-app.exe"
 if not exist "%app%" set "app=%ProgramFiles%\herdr-app\herdr-app.exe"
 if not exist "%app%" for %%E in (herdr-app.exe) do set "app=%%~$PATH:E"
-set "modules=files-transfer-windows night-desk-activity night-desk-brand night-desk-pane night-desk-spaces night-desk-status night-desk-switcher night-desk-tabs"
+set "modules=files-transfer-windows night-desk-activity night-desk-brand night-desk-pane night-desk-spaces night-desk-status night-desk-switcher night-desk-projects night-desk-tabs"
 set "backup="
 set "activate=yes"
 set "filesOnly="
@@ -66,7 +66,10 @@ if not defined filesOnly (
     for %%F in (sessions.py tools.js monitor.js recover.ps1 inbox.js) do (
         if not exist "%src%mods\night-desk-status\%%F" goto incomplete
     )
-    if not exist "%src%mods\night-desk-activity\portraits\0.png" goto incomplete
+    if not exist "%src%mods\night-desk-projects\model.js" goto incomplete
+    for %%F in (portraits\0.png scene.js board.js office.js characters.js) do (
+        if not exist "%src%mods\night-desk-activity\%%F" goto incomplete
+    )
 )
 for %%D in ("%src%.") do if /i "%%~fD"=="%dst%" (
     echo ERROR: Extract the download outside the Herdr settings folder.

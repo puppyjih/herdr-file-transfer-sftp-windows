@@ -98,9 +98,13 @@ def read_families(home, targets):
         families = {}
         for target, root in roots_for(state, targets):
             children = children_for(state, history, root, home)
-            if children:
-                families[target["address"]] = {"title": target["title"], "cwd": target["cwd"],
-                                                "root": root, "children": children}
+            latest = history.execute(
+                "SELECT status FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1",
+                (root,),
+            ).fetchone()
+            families[target["address"]] = {"title": target["title"], "cwd": target["cwd"],
+                                            "root": root, "children": children,
+                                            "failed": bool(latest and latest[0] == "failed")}
         return families
 
 

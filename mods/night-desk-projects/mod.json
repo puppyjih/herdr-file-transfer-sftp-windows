@@ -1,0 +1,16 @@
+{
+  "place": "none",
+  "title": "Night Desk · Projects & Recap",
+  "palette": [
+    {
+      "title": "Projects",
+      "command": "night-desk-tabs.projects",
+      "words": "projects project launcher 프로젝트"
+    },
+    {
+      "title": "Recap",
+      "command": "night-desk-tabs.memory",
+      "words": "recap work summary memory 작업 요약 기억 대화"
+    }
+  ]
+}

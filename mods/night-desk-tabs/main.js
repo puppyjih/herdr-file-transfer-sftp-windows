@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings,
-  appHome, exec, notify, readTextFile, writeTextFile, checking } from "herdr";
+  appHome, exec, notify, readTextFile, writeTextFile, checking, nextCommand } from "herdr";
 
 const PANE_DRAG = "night-desk.pane-drag";
 const PANE_BOXES = "night-desk.pane-drag-boxes";
@@ -70,9 +70,136 @@ function label(tab, lead) {
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
+// A launcher belongs to an explicitly named, local space. Only the personal
+// layout supplies profiles. A tab title or a remote workspace cannot opt in.
+const SSH = "C:\\Windows\\System32\\OpenSSH\\ssh.exe";
+function projectFor(space) {
+  if (!space?.named || space.machine) return null;
+  const profile = props()?.projectLaunchers?.find(p => p.space === space.name);
+  if (profile) return profile;
+  const dir = path => String(path || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const local = (shared("night-desk.projects") ?? []).find(p => p.name === space.name && dir(p.folder) === dir(space.folder));
+  return local ? { folder: local.folder, space: local.name } : null;
+}
+
+// install.cmd leaves customized layouts in place. Add only missing pages on
+// the first request, retaining the existing stack, sizes, profiles and menu.
+function togglePanel(id) {
+  const root = layout(), panel = find(root, "panel"), stack = find(panel, "panel-body");
+  if (!panel || stack?.type !== "stack") return;
+  if (!panel.hidden && stack.active === id) {
+    run("layout.hide", { id: "panel" });
+    return;
+  }
+  if ((id === "projects" || id === "memory") && (!find(stack,"projects") || !find(stack,"memory"))) {
+    const next = JSON.parse(JSON.stringify(root));
+    const pages = find(next,"panel-body");
+    for (const page of ["projects","memory"]) {
+      if (!find(pages,page)) pages.children.push({ id: page, type: "block", content: {
+        mod: "night-desk-projects", props: page === "memory" ? { memoryPanel:true } : { launcherPanel:true }
+      } });
+    }
+    pages.active = id;
+    find(next,"panel").hidden = false;
+    run("layout.set", { layout: next });
+    return;
+  }
+  run("layout.select", { stack: "panel-body", child: id });
+  run("layout.show", { id: "panel" });
+}
+
 export default class Tabs extends View {
-  init() {
+  launchCodex(cx, space, project, place, fromLauncher = false) {
+    if (!project || this.connecting) return;
+    const launch = { folder: project.folder, argv: ["codex", "--no-daemon"] };
+    if (!project.ssh) {
+      if (place) run("terminal.open", { place, ...launch });
+      else run("tab.new", { space: space.id, ...launch });
+      return;
+    }
+    const tab = space?.tabs.find(t => t.active)?.id;
+    const pane = panes().find(p => p.focused)?.pane;
+    this.connecting = space?.id || project.space;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const { folder, ssh, user, host, remoteFolder } = project;
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ssh) || !/^\/[A-Za-z0-9_./-]+$/.test(remoteFolder))
+          throw new Error("프로젝트의 SSH 별칭과 경로를 확인하세요.");
+        const guide = await readTextFile(folder + "/AGENTS.md");
+        if (!guide || ![ssh, user + "@" + host, remoteFolder].every(value => guide.includes(value)))
+          throw new Error("노트북 프로젝트의 AGENTS.md와 SSH 설정이 일치하지 않습니다.");
+        const check = await exec(SSH, ["-n", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+          "-o", "ConnectTimeout=8", ssh, "id -un && hostname && cd " + remoteFolder + " && pwd"],
+          { cwd: folder, timeout: 16000 });
+        if (check.code !== 0) throw new Error("SSH 연결 또는 원격 경로를 확인하세요.");
+        if (check.stdout.trim().split(/\r?\n/).slice(-3).join("\n") !== [user, host, remoteFolder].join("\n"))
+          throw new Error("SSH 계정, 장비 이름 또는 작업 경로가 설정과 다릅니다.");
+        const current = spaces().find(s => s.active);
+        if (fromLauncher) {
+          if (current?.id !== space?.id) {
+            notify({ title: "작업 화면이 바뀌어 Codex 실행을 취소했습니다", level: "info" });
+            return;
+          }
+          const target = spaces().find(s => !s.machine && s.named && s.name === project.space);
+          if (target) run("tab.new", { space: target.id, ...launch });
+          else run("space.new", { machine: "", name: project.space, ...launch });
+          return;
+        }
+        if (current?.id !== space.id || projectFor(current)?.ssh !== ssh ||
+          (place && (!current.tabs.some(t => t.active && t.id === tab) || panes().find(p => p.focused)?.pane !== pane))) {
+          notify({ title: "작업 화면이 바뀌어 Codex 실행을 취소했습니다", level: "info" });
+          return;
+        }
+        // Start the normal local agent so Herdr still tracks its status and history.
+        if (place) run("terminal.open", { place, ...launch });
+        else run("tab.new", { space: current.id, ...launch });
+      } catch (error) {
+        notify({ title: project.space + " · Codex를 열지 못했습니다",
+          body: String(error?.message || "SSH 연결과 노트북의 프로젝트 폴더를 확인하세요.").slice(0, 200), level: "error" });
+      } finally { this.connecting = null; cx.notify(); }
+    });
+  }
+
+  init(_props, cx) {
     if (props()?.dockPreview) return;
+    // A private seed is imported once. After that only explicit UI changes affect the list.
+    if (!checking() && shared("night-desk.projects") == null) cx.spawn(async () => {
+      try {
+        const raw = await readTextFile(appHome() + "/data/night-desk-projects.json");
+        if (!raw || shared("night-desk.projects") != null) return;
+        const seed = JSON.parse(raw);
+        if (!Array.isArray(seed.projects)) return;
+        setShared("night-desk.projects", seed.projects);
+        if (Array.isArray(seed.pinned)) setShared("night-desk.projects.pins", seed.pinned);
+      } catch { notify({ title: "프로젝트 목록을 읽지 못했습니다", level: "warning" }); }
+    });
+    // The personal layout specifies a local default. Remote sessions inherit their own cwd.
+    if (!checking()) cx.spawn(async () => {
+      for (;;) {
+        const action = await nextCommand();
+        const active = spaces().find(s => s.active);
+        const machine = action === "localSpace" ? "" : active?.machine ?? "";
+        const folder = props()?.startFolder;
+        const start = machine || !folder ? {} : { folder };
+        const project = projectFor(active);
+        const shell = project?.ssh ? { folder: project.folder, argv: [SSH, project.ssh] } :
+          project ? { folder: project.folder } : start;
+        if (action === "projects" || action === "memory") {
+          togglePanel(action);
+        } else if (/^projectAt\d+$/.test(action)) {
+          const profile = props()?.projectLaunchers?.[Number(action.slice("projectAt".length))];
+          if (profile?.ssh) this.launchCodex(cx, active, profile, null, true);
+        } else if (action === "newTab") run("tab.new", { space: active?.id, ...shell });
+        else if (["projectCodex", "projectCodexRight", "projectCodexDown"].includes(action))
+          this.launchCodex(cx, active, project, action === "projectCodexRight" ? "right" : action === "projectCodexDown" ? "down" : null);
+        else if (action === "newSpace" || action === "localSpace") run("space.new", { machine, ...start });
+        else if (action === "right" || action === "down") {
+          if (shell.folder) run("terminal.open", { place: action, ...shell });
+          else run("pane.split", { direction: action });
+        }
+      }
+    });
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
@@ -202,7 +329,8 @@ export default class Tabs extends View {
         const script = appHome() + "/mods/night-desk-tabs/move-pane.py";
         const spec = { terminal: request.terminal, pane: request.pane, fromTab: request.fromTab, space: request.space,
           toTab: peer ? request.fromTab : toTab, toPane: peer?.pane, direction: peer?.direction };
-        const candidates = window()?.platform === "windows" ? ["python", "py", "python3"] : ["python3", "python"];
+        const candidates = window()?.platform === "windows"
+          ? [appHome() + "/data/night-desk/python/python.exe", "python", "py", "python3"] : ["python3", "python"];
         let outcome = null;
         for (const command of candidates) {
           const result = await exec(command, [script, JSON.stringify(spec)], { timeout: 45000 }).catch(() => null);
@@ -241,6 +369,7 @@ export default class Tabs extends View {
       .child(div().px(11).py(5).rounded(5).bg("#192a44").text_color("#e3efff").text_size(12)
         .font_semibold().child(PREVIEW_LABEL[preview] || "여기에 놓기"));
     const space = spaces().find(p => p.active);
+    const project = projectFor(space);
     const shown = space?.tabs ?? [];
     const dragging = shared(PANE_DRAG);
     const dropTab = dragging && shown.find(tab => tab.id === this.dropTab?.id);
@@ -280,7 +409,7 @@ export default class Tabs extends View {
           if (from !== null && from !== i) run("tab.move", { id: shown[from].id, index: space.tabs.findIndex(x => x.id === c.id) + 1 });
           else run("tab.select", { id: c.id });
         })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: layout()?.terminal_menu === "night-desk-menu" ? "night-desk-menu" : "menu", kind: "popup", width: 200, props: { tab: "tab", startFolder: props()?.startFolder, target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().child(c.zoomed ? `${name} Z` : name))
         .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
@@ -293,17 +422,14 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), "projects", "memory"];
     this.syncPanel(space, panel, body, enabled);
-    const panelButton = (id, label, icon) => {
+    const panelButton = (id, label, icon, hint) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
-        .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
+        .text_size(13).bg(on ? t.selected : t.chrome).text_color(on ? t.accent : t.muted).when(!!hint, el => el.tooltip(hint))
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-        .on_click(() => {
-          if (on) run("layout.hide", { id: "panel" });
-          else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
-        }).child(svg(icon).size(14)).child(label);
+        .on_click(() => togglePanel(id)).child(svg(icon).size(14)).child(label);
     };
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_window_mouse_move((event, cx) => this.trackDrop(event, cx))
@@ -315,7 +441,14 @@ export default class Tabs extends View {
         .children(shown.map(item)))
       .when(Boolean(dragging) || this.moving, bar => bar.child(div().h(24).w(160).px(7).rounded(4).flex_none().flex().items_center().justify_center()
         .bg(t.selected).text_color(t.accent).text_size(10).child(div().min_w(0).truncate().child(this.moving ? "창 이동 중…" : dropHint))))
-      .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+      .when(Boolean(project), bar => bar.child(h_flex().id("project-codex").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
+        .text_size(12).text_color(t.accent).hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
+        .on_click(() => run("night-desk-tabs.projectCodex"))
+        .child(image("icons/codex.svg").size(14)).child(this.connecting === space?.id ? "SSH 확인 중…" : "Codex")))
+      .child(button("tab-new", "+", () => openOverlay({ mod: layout()?.terminal_menu === "night-desk-menu" ? "night-desk-new-menu" : "new-menu", kind: "popup", width: project ? 278 : 250, height: 512,
+        props: { startFolder: props()?.startFolder, project: project ? { id: space.id, ssh: project.ssh } : null } })))
+      .child(panelButton("projects", "Projects", "mods/workspace-chrome/layers.svg", "프로젝트를 열거나 새 Codex 대화 시작"))
+      .child(panelButton("memory", "Recap", "mods/workspace-chrome/file-text.svg", "프로젝트별 작업 요약과 다음 할 일 보기"))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))

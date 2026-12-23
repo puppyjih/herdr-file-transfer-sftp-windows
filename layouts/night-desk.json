@@ -143,6 +143,22 @@
                       }
                     },
                     {
+                      "id": "projects",
+                      "type": "block",
+                      "content": {
+                        "mod": "night-desk-projects",
+                        "props": { "launcherPanel": true }
+                      }
+                    },
+                    {
+                      "id": "memory",
+                      "type": "block",
+                      "content": {
+                        "mod": "night-desk-projects",
+                        "props": { "memoryPanel": true }
+                      }
+                    },
+                    {
                       "id": "changes",
                       "type": "block",
                       "content": {
@@ -154,9 +170,9 @@
                 }
               ],
               "size": {
-                "px": 368
+                "px": 424
               },
-              "min": 280,
+              "min": 344,
               "max": 900,
               "hidden": true
             }

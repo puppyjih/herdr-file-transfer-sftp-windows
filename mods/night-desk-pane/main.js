@@ -78,7 +78,13 @@ export default class NightDeskPane extends View {
     return div().id(id).p(3).rounded(5).text_color(t.dim)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); run(command, args); })
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        if (command === "pane.split" && spaces().some(s => s.active && !s.machine)) {
+          run("pane.focus", { pane: args.pane });
+          run("night-desk-tabs." + args.direction);
+        } else run(command, args);
+      })
       .child(svg(`mods/night-desk-pane/${icon}.svg`).size(14));
   }
 

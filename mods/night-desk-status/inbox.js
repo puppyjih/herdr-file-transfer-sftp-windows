@@ -69,7 +69,7 @@ export class InboxFeed {
         const request = JSON.stringify({ targets, tracked: this.tracked });
         const script = appHome() + "/mods/night-desk-activity/codex-children.py";
         const candidates = this.python ? [this.python] : window()?.platform === "windows"
-          ? ["python", "py", "python3"] : ["python3", "python"];
+          ? [appHome() + "/data/night-desk/python/python.exe", "python", "py", "python3"] : ["python3", "python"];
         for (const python of candidates) {
           const result = await exec(python, [script, "inbox", request], { timeout: 9000 }).catch(() => null);
           if (result?.code !== 0 || !result.stdout) continue;

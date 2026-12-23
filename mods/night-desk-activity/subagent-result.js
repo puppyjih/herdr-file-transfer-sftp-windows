@@ -46,7 +46,7 @@ export class SubagentResult {
       try {
         const script = appHome() + "/mods/night-desk-activity/codex-children.py";
         const candidates = this.target.python ? [this.target.python] : window()?.platform === "windows"
-          ? ["python", "py", "python3"] : ["python3", "python"];
+          ? [appHome() + "/data/night-desk/python/python.exe", "python", "py", "python3"] : ["python3", "python"];
         for (const python of candidates) {
           const args = [script, "result", this.target.parent, this.target.child];
           if (this.target.turn) args.push(this.target.turn);
@@ -71,7 +71,7 @@ export class SubagentResult {
   render(t, statuses) {
     this.markDisplayed();
     const state = statuses[this.status] || statuses.idle;
-    const spriteStatus = this.status === "failed" ? "blocked" : this.status === "stopped" ? "idle" : this.status;
+    const spriteStatus = this.status === "stopped" ? "idle" : this.status;
     const answer = this.data?.text;
     const task = this.data?.task || this.target.task;
     const body = v_flex().id("night-desk-result-scroll").w_full().flex_1().min_h(0)

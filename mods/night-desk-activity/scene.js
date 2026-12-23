@@ -1,4 +1,4 @@
-// A pixel-art office at night, seen from the front: a slate wall with two city windows and a server rack in the corner, a filing cabinet and a water cooler,
+// A pixel-art office, seen from the front: a slate wall with two city windows and a server rack in the corner, a filing cabinet and a water cooler,
 // a tiled floor lit by the windows. Everything snaps to a 4px grid and is built from rectangles; lights twinkle with native .loop().
 import { div } from "gpui-kit";
 
@@ -119,63 +119,81 @@ function ledWall(x, w, base) {
 
 export const yHorizon = (H) => snap(snap(H) * 0.3); // where the wall ends and the floor begins
 
-export function scene(W, H) {
+const LIGHT = {
+  Morning: { wall:"#535671", trim:"#665f77", floor:"#3e425e", grid:"#37394f", ray:"#ffdd9e22", sky:["#738dd7","#b6b5ef","#ffd2b1","#ffe7bc"], city:"#62668b", shine:"#ffeaa6", lamp:"#ffe5b0" },
+  Day:     { wall:"#425775", trim:"#4e6483", floor:"#354861", grid:"#2b3d55", ray:"#bdf0ff20", sky:["#528edf","#79bdff","#9bddff","#bff4ff"], city:"#4570a0", shine:"#fff6ab", lamp:"#9bcbee" },
+  Sunset:  { wall:"#573e61", trim:"#664462", floor:"#423452", grid:"#392b48", ray:"#ffb55822", sky:["#865da9","#e07f9b","#ffab73","#ffd18b"], city:"#593c6e", shine:"#ffe098", lamp:"#ffa753" },
+  Night:   { wall:"#262a42", trim:"#2c3150", floor:"#242843", grid:"#1c1f36", ray:"#becaff0d", sky:["#0e1226","#161c3e","#262852","#393258"], city:"#131934", shine:"#fff1c7", lamp:"#e9bd60" },
+};
+
+export function scene(W, H, shift = "Night", date = new Date()) {
+  const light = LIGHT[shift] || LIGHT.Night, night = shift === "Night";
   W = snap(W); H = snap(H);
   const yH = yHorizon(H);
   const base = yH - 8; // the top of the baseboard: things stand on it
   const L = [];
 
-  // Back wall: slate, a lighter band, a dark skirting and a dark line under the ceiling.
-  L.push(r(0, 0, W, yH, "#262a42"), r(0, 0, W, 4, "#161827"), r(0, yH - 32, W, 24, "#2c3150"), r(0, yH - 32, W, 4, "#363c5f"), r(0, base, W, 8, "#171a2c"));
-
-  // Two windows onto a night city, in dark frames with a pale sill and a few glints on the glass.
-  const win = (x, seed, withMoon, ww = W * 0.25) => {
-    const w = snap(ww), h = snap(yH * 0.58), y = snap(yH * 0.1);
-    const o = [r(x - 4, y - 4, w + 8, h + 8, "#0c0e1c"), r(x, y, w, h, "#0e1226")];
-    for (let i = 0; i < 6; i++) o.push(r(x + 6 + (i % 4) * snap(w / 4), y + 6 + snap(rnd(i + seed) * h * 0.3), U, U, "#f5e9b0").loop("opacity", { from: 0.2, to: 0.9, period: 1500 + i * 400, easing: "ease-in-out" }));
-    if (withMoon) o.push(...ellipse(x + w - 16, y + 16, 8, 8, "#d9cf9a"));
-    const bw = snap(w / 6);
-    for (let i = 0; i < 6; i++) {
-      const bh = snap(14 + rnd(i + seed * 7) * h * 0.5), bx = x + i * bw;
-      o.push(r(bx, y + h - bh, bw - 2, bh, "#161b36"));
-      for (let k = 0; k < 3; k++) if (rnd(i * 5 + k + seed) > 0.35) o.push(r(bx + 4 + (k % 2) * 8, y + h - bh + 6 + Math.floor(k / 2) * 10, U, U, "#e0b94a").loop("opacity", { from: 0.5, to: 1, period: 2000 + k * 700, easing: "ease-in-out" }));
+  // The sky, reflected light, city and interior share one time-of-day palette.
+  L.push(r(0,0,W,yH,light.wall), r(0,0,W,4,"#161827"), r(0,yH-32,W,24,light.trim),
+    r(0,yH-32,W,4,"#ffffff16"), r(0,base,W,8,"#171a2c"));
+  const win = (x, seed, primary, ww) => {
+    const w = Math.max(20,snap(ww)), h = snap(yH*0.58), y = snap(yH*0.1);
+    const o = [r(x-4,y-4,w+8,h+8,"#101429")];
+    light.sky.forEach((ink,k) => o.push(r(x,y+k*h/4,w,h/4+1,ink)));
+    const sunX=x+snap(w*0.75), sunY=y+snap(h*(shift==="Sunset"?0.38:shift==="Morning"?0.33:0.22));
+    if (primary && w>=32) {
+      const radius = w>=60 ? 8 : 6;
+      o.push(...ellipse(sunX,sunY,radius,radius,light.shine));
+      if (night) o.push(...ellipse(sunX+3,sunY-2,radius-1,radius-1,light.sky[0]));
     }
-    for (const f of [0.16, 0.5, 0.84]) for (let s = 0; s < h / 4; s++) { const gx = x + f * w - s * 3; if (gx > x + 2 && gx + 8 < x + w - 2) o.push(r(gx, y + s * 4, 8, 4, "#ffffff0d")); }
-    o.push(r(x + w / 2 - 2, y, 4, h, "#0c0e1c"), r(x, y + h / 2 - 2, w, 4, "#0c0e1c"), r(x - 8, y + h + 4, w + 16, 5, "#7e86ad"));
+    if (night) {
+      for (let k=0;k<5;k++) o.push(r(x+4+rnd(k+seed)*Math.max(1,w-12),y+4+snap(rnd(k+10)*h*0.35),2,2,"#ffe7bd")
+        .loop("opacity",{from:0.25,to:0.95,period:1900+k*370}));
+    } else if (w>=28) {
+      o.push(r(x+3,y+snap(h*.27),Math.min(23,w-6),4,"#fff9ee96"),r(x+8,y+snap(h*.27)-4,10,4,"#fff9ee9c"));
+    }
+    const count=Math.max(2,Math.floor(w/10)), bw=w/count;
+    for (let i=0;i<count;i++) {
+      const bh=snap(8+rnd(i+seed*7)*h*0.39), bx=x+i*bw;
+      o.push(r(bx,y+h-bh,bw-1,bh,light.city));
+      for(let k=0;k<3 && k*8+6<bh;k++) if (rnd(i*3+k+seed)>.35)
+        o.push(r(bx+3,y+h-bh+4+k*8,3,3,light.lamp));
+    }
+    if(w>=34) o.push(r(x+w/2-2,y,4,h,"#171832"));
+    o.push(r(x,y+h/2-2,w,4,"#171832"),r(x-5,y+h+4,w+10,5,"#919ab9"));
     return o;
   };
-  // Left to right: a plant, two windows with the clock between them, the water cooler, then the server rack and wall monitor.
-  const rackW = Math.max(64, Math.min(110, snap(W * 0.27))), rackX = W - rackW - 10;
-  const cw = rackX - 30, x0 = 38, usable = cw - 10 - x0;
-  const two = usable >= 100;
-  const gap = two ? Math.max(32, snap(usable * 0.26)) : 0;
-  const wA = two ? snap((usable - gap) / 2) : usable, wB = usable - wA - gap;
-  const wx1 = x0, wx2 = x0 + wA + gap;
-  L.push(...win(wx1, 1, true, wA));
-  if (two) L.push(...win(wx2, 4, false, wB));
-
-  // Clock between the windows and, when there is room, the blue sign under it.
-  const cx = two ? wx1 + wA + Math.floor(gap / 2) : snap(W * 0.5), cr = Math.min(14, Math.floor(gap / 2) - 2) || 14;
-  const rr = Math.max(8, cr);
-  L.push(...ellipse(cx, 26, rr, rr, "#8e94b2"), ...ellipse(cx, 26, rr - 4, rr - 4, "#d8dcee"), r(cx - 1, 26 - rr + 4, 2, rr - 3, "#2a2d44"), r(cx, 25, rr - 5, 2, "#2a2d44"), r(cx - 2, 24, 4, 4, "#c0424e"));
-  if (gap >= 44 && base - 48 >= 88) L.push(r(cx - 16, 48, 32, 32, "#2a2f4a"), r(cx - 12, 62, 24, 4, "#89b4fa"), r(cx - 2, 52, 4, 24, "#89b4fa"),
-    r(cx - 8, 54, 4, 4, "#89b4fa"), r(cx + 4, 54, 4, 4, "#89b4fa"), r(cx - 8, 70, 4, 4, "#89b4fa"), r(cx + 4, 70, 4, 4, "#89b4fa"));
-
+  const rackW=Math.max(64,Math.min(110,snap(W*.27))), rackX=W-rackW-10;
+  const cooler=W>=192, cw=cooler?rackX-30:rackX-2, x0=W>=180?38:10, usable=cw-9-x0;
+  const two=usable>=116, gap=two?Math.max(36,snap(usable*.26)):0;
+  const wA=two?snap((usable-gap)/2):usable, wB=usable-wA-gap;
+  const wx1=x0, wx2=x0+wA+gap;
+  L.push(...win(wx1,1,true,wA));
+  if(two) L.push(...win(wx2,4,false,wB));
+  if (two || cooler) {
+    const cx=two ? wx1+wA+Math.floor(gap/2) : cw+10, cy=24, rr=two?14:10;
+    L.push(...ellipse(cx,cy,rr,rr,"#8e94b2"), ...ellipse(cx,cy,rr-3,rr-3,"#e1e2f0"));
+    for (const [angle,len] of [[date.getMinutes()/60,rr-4],[(date.getHours()+date.getMinutes()/60)/12,rr-6]]) {
+      for(let k=1;k<=len;k+=2) L.push(r(cx-1+Math.round(k*Math.sin(angle*Math.PI*2)),cy-1-Math.round(k*Math.cos(angle*Math.PI*2)),2,2,"#252642"));
+    }
+    L.push(r(cx-2,cy-2,4,4,"#c0424e"));
+  }
   // The water cooler stands on the baseboard, left of the server rack.
-  L.push(r(cw + 2, base - 54, 16, 22, "#6fa8d6"), r(cw + 4, base - 52, 4, 10, "#a9d0ee"), r(cw, base - 32, 20, 32, "#b7bfd6"), r(cw, base - 32, 20, 4, "#d3d8ea"), r(cw + 8, base - 24, 4, 4, "#e8744f"));
+  if (cooler) L.push(r(cw + 2, base - 54, 16, 22, "#6fa8d6"), r(cw + 4, base - 52, 4, 10, "#a9d0ee"), r(cw, base - 32, 20, 32, "#b7bfd6"), r(cw, base - 32, 20, 4, "#d3d8ea"), r(cw + 8, base - 24, 4, 4, "#e8744f"));
 
   // A potted plant in the left corner and the tech corner in the right one.
   const plant = (x) => [
     r(x, base - 44, 10, 26, "#2f6e3b"), r(x + 8, base - 54, 10, 36, "#3a8247"), r(x + 18, base - 42, 10, 24, "#2f6e3b"), r(x + 4, base - 34, 6, 6, "#52a35f"),
     r(x + 2, base - 18, 24, 18, "#8a5a3c"), r(x, base - 18, 28, 4, "#a06c48"),
   ];
-  L.push(...plant(6), ...ledWall(rackX, rackW, base));
+  if (W >= 180) L.push(...plant(6));
+  L.push(...ledWall(rackX, rackW, base));
 
   // Tiled floor: a dark base with a grid of 24px tiles, and a pool of window light under each window.
-  L.push(r(0, yH, W, H - yH, "#242843"));
-  for (let x = 0; x < W; x += 24) L.push(r(x, yH, 2, H - yH, "#1c1f36"));
-  for (let y = yH + 4; y < H; y += 24) L.push(r(0, y, W, 2, "#1c1f36"));
-  for (const [wx, wl] of two ? [[wx1, wA], [wx2, wB]] : [[wx1, wA]]) for (let i = 0; i < 9; i++) L.push(r(wx + i * 6, yH + 8 + i * 8, Math.round(wl * 0.85), 8, "#ffffff07"));
+  L.push(r(0, yH, W, H - yH, light.floor));
+  for (let x = 0; x < W; x += 24) L.push(r(x, yH, 2, H - yH, light.grid));
+  for (let y = yH + 4; y < H; y += 24) L.push(r(0, y, W, 2, light.grid));
+  for (const [wx, wl] of two ? [[wx1, wA], [wx2, wB]] : [[wx1, wA]]) for (let i = 0; i < 9; i++) L.push(r(wx + i * 6, yH + 8 + i * 8, Math.round(wl * 0.85), 8, light.ray));
   L.push(r(0, yH, 4, H - yH, "#0d0f1a"), r(W - 4, yH, 4, H - yH, "#0d0f1a"), r(0, H - 4, W, 4, "#0d0f1a"));
 
   return div().absolute().left(0).top(0).w(W).h(H).overflow_hidden().children(L);

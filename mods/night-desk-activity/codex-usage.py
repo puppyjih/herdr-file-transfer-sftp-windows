@@ -22,6 +22,10 @@ def find_codex():
     installed = shutil.which("codex.exe")
     if installed:
         return installed
+    if os.environ.get("LOCALAPPDATA"):
+        desktop = Path(os.environ["LOCALAPPDATA"]) / "Programs/OpenAI/Codex/bin/codex.exe"
+        if desktop.is_file():
+            return str(desktop)
 
     # The regular npm installation on Windows exposes a shim on PATH.
     # Locate its native exe so it can run with redirected stdio and no window.

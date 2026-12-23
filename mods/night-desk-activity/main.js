@@ -2,6 +2,8 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, exec, openOverlay, panes, props, run, setAgentOrder, settings, shared, spaces, terminals, theme, window } from "herdr";
 import { scene, yHorizon } from "./scene.js";
+import { officeReport, deskStatus } from "./office.js";
+import { scoreboard } from "./board.js";
 import { character } from "./characters.js";
 import { SubagentResult } from "./subagent-result.js";
 
@@ -9,10 +11,12 @@ const DESK_HEIGHT = 136;
 const FAMILY_HEIGHT = 116;
 const POSITIONS_KEY = "desk-positions";
 const STATUS = {
-  blocked: { label: "Needs input", color: "#f38ba8", order: 0 },
-  working: { label: "Working", color: "#89b4fa", order: 1 },
+  failed: { label: "Error", color: "#f38ba8", order: 0 },
+  filing: { label: "Delivering", color: "#a6e3a1", order: 2 },
+  blocked: { label: "Needs input", color: "#f9e2af", order: 0 },
+  working: { label: "Typing", color: "#89b4fa", order: 1 },
   done: { label: "Done", color: "#a6e3a1", order: 2 },
-  idle: { label: "Idle", color: "#a6adc8", order: 3 },
+  idle: { label: "Coffee break", color: "#a6adc8", order: 3 },
 };
 const CHILD_STATUS = {
   ...STATUS,
@@ -76,6 +80,7 @@ export default class PixelActivity extends View {
       });
       return;
     }
+    this.cx = cx;
     this.scope = "all";
     this.size = { width: 268, height: 400 };
     this.bodyHeight = 300;
@@ -91,6 +96,12 @@ export default class PixelActivity extends View {
     if (!checking()) {
       this.refreshQuota(cx);
       this.refreshFamilies(cx);
+      // A minute boundary changes the clock, lighting and today's totals.
+      const tick = () => cx.timer.after(60020 - Date.now() % 60000, cx => {
+        if (window()?.visible) cx.notify();
+        tick();
+      });
+      tick();
       cx.timer.every(300000, cx => this.refreshQuota(cx));
       cx.timer.every(3000, cx => this.refreshFamilies(cx));
     }
@@ -111,7 +122,7 @@ export default class PixelActivity extends View {
         if (targets.length) {
           const script = appHome() + "/mods/night-desk-activity/codex-children.py";
           const python = this.familyPython ? [this.familyPython] : window()?.platform === "windows"
-            ? ["python", "py", "python3"] : ["python3", "python"];
+            ? [appHome() + "/data/night-desk/python/python.exe", "python", "py", "python3"] : ["python3", "python"];
           for (const executable of python) {
             const result = await exec(executable, [script, JSON.stringify(targets)], { timeout: 4500 }).catch(() => null);
             if (result?.code === 0 && result.stdout) {
@@ -140,7 +151,8 @@ export default class PixelActivity extends View {
     cx.spawn(async cx => {
       try {
         const script = appHome() + "/mods/night-desk-activity/codex-usage.py";
-        const candidates = window()?.platform === "windows" ? ["python", "py", "python3"] : ["python3", "python"];
+        const candidates = window()?.platform === "windows"
+          ? [appHome() + "/data/night-desk/python/python.exe", "python", "py", "python3"] : ["python3", "python"];
         let error = "python_missing";
         for (const python of candidates) {
           const result = await exec(python, [script], { timeout: 17000 }).catch(() => null);
@@ -229,7 +241,7 @@ export default class PixelActivity extends View {
       .border_1().border_color(agent.pinned ? "#b58f50" : "#434861")
       .bg(agent.pinned ? "#463622" : "#20263b").text_color(agent.pinned ? "#ffdc91" : "#a7abc5")
       .cursor_pointer().hover(style => style.bg("#5b4933").text_color("#ffdc91"))
-      .tooltip(agent.pinned ? "Unpin from All" : "Pin to keep visible in All")
+      .tooltip(agent.pinned ? "Unpin desk" : "Pin desk")
       .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
       .on_click((_event, cx) => {
         cx.stop_propagation();
@@ -262,7 +274,7 @@ export default class PixelActivity extends View {
       .overflow_x_scrollbar().gap(4).items_start().px(5);
     row.children(item.family.map((child, index) => {
       const status = CHILD_STATUS[child.status] || STATUS.idle;
-      const spriteStatus = child.status === "failed" ? "blocked" : child.status === "stopped" ? "idle" : child.status;
+      const spriteStatus = child.status === "stopped" ? "idle" : child.status;
       return v_flex().id("activity-baby-" + child.id).w(79).flex_none().items_center()
         .rounded(4).cursor_pointer().hover(style => style.bg(t.hover))
         .tooltip([child.name, status.label, child.task, "Click to read result"].filter(Boolean).join(" | "))
@@ -297,7 +309,7 @@ export default class PixelActivity extends View {
     const tile = v_flex().id("activity-character-" + agent.address)
       .w(width).flex_none().items_center().px(2).py(3).rounded(6)
       .hover(style => style.bg("#363953a8")).tooltip(tip)
-      .child(character(agent.address, agent.status, state.color, compact ? 1.25 : 3));
+      .child(character(agent.address, item.pose, state.color, compact ? 1.25 : 3));
     const pin = this.pinButton(agent);
     const family = item.family.length ? this.familyButton(item) : null;
     if (compact) {
@@ -363,7 +375,7 @@ export default class PixelActivity extends View {
     if (dragged) canvas.child(dragged.tile);
     if (!entries.length) {
       canvas.child(div().mx(10).p(6).rounded(5).bg("#151925df").text_size(10).text_color(t.muted)
-        .child(this.scope === "space" ? "No agents in this space" : "No working, done, or pinned agents"));
+        .child(this.scope === "space" ? "No agents in this space" : "No agents yet"));
     }
     const floor = v_flex().id("activity-floor").absolute().top(top).bottom(0).left(0).right(0)
       .overflow_y_scrollbar().track_scroll(this.floorScroll).child(canvas);
@@ -372,14 +384,14 @@ export default class PixelActivity extends View {
     return floor;
   }
 
-  visibleAgents() {
+  visibleAgents(report, live) {
     const allSpaces = spaces();
     const active = allSpaces.find(space => space.active);
     const tabs = new Map(allSpaces.flatMap(space => space.tabs || []).map(tab => [tab.id, tab]));
     const term = new Map(terminals().map(item => [item.address, item]));
     const paneById = new Map(panes().map(pane => [pane.pane, pane]));
     const names = shared("night-desk.names") || {};
-    return agents().map(agent => {
+    return live.map(agent => {
       const terminal = term.get(agent.address);
       const pane = paneById.get(agent.pane);
       const target = familyTarget(agent, pane, terminal);
@@ -388,12 +400,12 @@ export default class PixelActivity extends View {
       const family = sameTarget ? stored.children : [];
       const labels = terminal?.labels || {};
       const provider = agent.program?.name || agent.app || "Agent";
-      const state = STATUS[agent.status] || STATUS.idle;
+      const pose = deskStatus(agent, sameTarget ? stored : null, report);
+      const state = STATUS[pose] || STATUS.idle;
       const title = agentName(agent, tabs.get(agent.tab), terminal, names[agent.pane]?.name);
       const model = labels["agent.model"] || "";
-      return { agent, title, provider, state, model, branch: pane?.branch, family, familyRoot: sameTarget ? stored.root : null };
-    }).filter(({ agent, family }) => this.scope === "space" ? Boolean(active) && agent.space === active.id
-      : agent.pinned || agent.status === "working" || agent.status === "done" || family.some(child => child.status === "working"))
+      return { agent, title, provider, pose, state, model, branch: pane?.branch, family, familyRoot: sameTarget ? stored.root : null };
+    }).filter(({ agent }) => this.scope === "all" || agent.space === active?.id)
       .sort((a, b) => a.state.order - b.state.order || Number(b.agent.pinned) - Number(a.agent.pinned)
       || (b.agent.seq || 0) - (a.agent.seq || 0));
   }
@@ -420,7 +432,7 @@ export default class PixelActivity extends View {
       ? v_flex().items_center().py(4)
       : h_flex().h(32).px(8).items_center().justify_end();
     root.child(controls.flex_none().gap(5)
-      .child(button("activity-scope-all", compact && width < 76 ? "A" : "All", "Working, done, and pinned agents in all spaces",
+      .child(button("activity-scope-all", compact && width < 76 ? "A" : "All", "All agents, pinned desks first within each status",
         (_event, cx) => { this.scope = "all"; cx.notify(); }, t, this.scope === "all"))
       .child(button("activity-scope-space", compact && width < 76 ? "S" : "Space", "Every agent in the current space, including idle",
         (_event, cx) => { this.scope = "space"; cx.notify(); }, t, this.scope === "space")));
@@ -435,8 +447,17 @@ export default class PixelActivity extends View {
       });
     const roomHeight = Math.max(280, this.bodyHeight);
     const floorTop = compact ? 0 : Math.min(yHorizon(roomHeight) + 14, Math.max(0, this.bodyHeight - 124));
-    if (!compact) body.child(scene(width, roomHeight));
-    const entries = this.visibleAgents();
+    const now = new Date(), live = agents();
+    const report = officeReport(shared("night-desk.inbox.snapshot"), shared("night-desk.inbox.receipts"), live, now);
+    if (!compact) {
+      root.child(scoreboard(report, width));
+      body.child(scene(width, roomHeight, report.shift, now));
+    }
+    const entries = this.visibleAgents(report, live);
+    if (!checking() && report.latest.size && !this.deliveryPending) {
+      this.deliveryPending = true;
+      this.cx.timer.after(12050, cx => { this.deliveryPending = false; cx.notify(); });
+    }
     if (!checking()) {
       const addresses = entries.map(item => item.agent.address);
       const signature = addresses.join("\0");

@@ -88,7 +88,10 @@ function drawHead(palette, status, rect) {
   if (type === "panda") {
     head.push(rect(10, 11, 4, 4, palette.shade), rect(16, 11, 4, 4, palette.shade));
   }
-  if (status === "idle") {
+  if (status === "failed") {
+    for (const x of [10,17]) head.push(rect(x,12,3,1,INK),rect(x+1,11,1,3,INK),rect(x,10,3,1,INK));
+    head.push(rect(13,15,4,2,INK),rect(14,16,2,1,"#f68c8c"));
+  } else if (status === "idle") {
     head.push(rect(11, 13, 2, 1, INK), rect(17, 13, 2, 1, INK));
   } else if (status === "done") {
     head.push(rect(11, 13, 2, 1, INK), rect(10, 14, 1, 1, INK),
@@ -128,10 +131,12 @@ export function character(address, status, color, scale = 3, baby = null) {
     rect(13, 20, 5, 6, palette.shade), rect(14, 21, 3, 3, palette.trim),
     rect(16, 22, 1, 1, "#fff5d5"),
   ];
-  const head = drawHead(palette, status, rect);
+  const head = drawHead(palette, status === "filing" ? "done" : status, rect);
   const face = div().absolute().left(0).top(0).w(30 * scale).h(21 * scale).children(head);
   if (status === "idle") glide(face, "top", 0, 1, 2000);
   if (status === "done") glide(face, "top", 0, -2, 760);
+  if (status === "failed") glide(face, "left", -1, 1, 240);
+  if (status === "working") glide(face, "top", 0, 0.6, 710);
   parts.push(face);
 
   parts.push(
@@ -144,35 +149,52 @@ export function character(address, status, color, scale = 3, baby = null) {
     rect(18, 22, 3, 2, palette.shade), rect(18, 22, 2, 1, palette.light),
   );
 
-  if (status === "working") {
-    parts.push(glide(rect(11, 22, 2, 1, palette.light), "top", 21, 22, 360),
-      glide(rect(19, 22, 2, 1, palette.light), "top", 22, 21, 470));
-  }
-  if (status === "working" || status === "blocked") {
-    // A tiny open laptop, with a blue keyboard reflection.
-    parts.push(rect(13, 19, 7, 5, INK), rect(14, 19, 5, 3, "#5b7291"),
-      rect(15, 19, 3, 1, "#a5d4f8"), rect(15, 21, 3, 1, "#80dbdf"), rect(13, 23, 7, 1, "#d1e2ff"));
-  } else {
-    // A folded note on the table.
-    parts.push(rect(14, 21, 6, 3, "#eee4ca"), rect(15, 21, 3, 1, "#7d9ec5"), rect(15, 22, 4, 1, "#a88baa"));
-  }
-  // Mug and one status accent each. Work uses one soft pulse.
-  parts.push(rect(6, 19, 3, 3, INK), rect(7, 19, 2, 2, palette.trim), rect(9, 20, 1, 1, palette.trim));
-  if (status === "done") {
-    for (const [x, y, ink, period] of [[4, 6, "#ffd777", 850], [24, 7, "#ffabcf", 1010], [27, 11, "#a4e9ff", 1380], [7, 8, "#b2f3be", 1050]]) {
-      parts.push(glide(rect(x, y, 1, 1, ink), "top", y, y - 4, period)
-        .loop("opacity", { from: 1, to: 0.3, period }));
+  // Each moving group uses local pixel coordinates. The native compositor runs
+  // the motions without a script or a terminal refresh on each animation frame.
+  const group = (x, y, w, h, children) => div().absolute().left(x * scale).top(y * scale)
+    .w(w * scale).h(h * scale).children(children);
+  const paw = (x, y) => group(x,y,4,3,[rect(0,0,4,3,INK),rect(1,0,2,2,palette.light),rect(1,2,2,1,palette.shade)]);
+  if (status === "working" || status === "blocked" || status === "failed") {
+    // Lit screen, keyboard, two independently moving paws and cursor.
+    parts.push(rect(6,17,11,7,INK),rect(7,18,9,5,"#293757"),rect(8,19,4,1,"#9cdffa"),
+      rect(9,20,6,1,"#cba6f7"),rect(8,21,3,1,"#9feac2"),rect(6,23,16,2,INK),
+      rect(7,23,14,1,"#c2d7ed"),rect(14,22,7,1,"#536d92"));
+    if (status === "working") {
+      parts.push(glide(paw(14,20),"top",19,21,320),glide(paw(19,19),"top",21,19,360),
+        rect(12,21,1,1,"#fcfac5").loop("opacity",{from:0.15,to:1,period:620}),
+        glide(rect(24,10,1,2,color),"top",11,9,600),rect(26,12,2,1,palette.trim));
+    } else {
+      const failure = status === "failed";
+      const symbol = failure ? [".rr.",".rr.",".rr.",".rr.","....",".rr."] : ["rrr.","..rr",".rr.",".r..","....",".r.."];
+      const badge = group(23,7,4,6,drawGrid(symbol,0,0,{r:failure?"#ff8097":"#ffe299"},rect));
+      parts.push(glide(badge,"top",8,6,700),glide(paw(5,13),"top",13,15,380),
+        glide(paw(20,14),"top",15,13,410));
+      if (failure) parts.push(glide(group(4,7,3,4,[rect(1,0,1,2,"#b7f8ff"),rect(0,2,3,2,"#65c7ff")]),"top",6,11,750));
     }
-    parts.push(rect(24, 4, 3, 1, "#ffe597"), rect(25, 3, 1, 3, "#ffe597"));
-  } else if (status === "blocked") {
-    parts.push(rect(25, 3, 1, 3, color), rect(25, 7, 1, 1, color));
-  } else if (status === "working") {
-    parts.push(rect(25, 5, 2, 2, color).loop("opacity", { from: 0.4, to: 1, period: 1050 }),
-      rect(27, 4, 1, 1, "#b7f4ff"));
+  } else if (status === "done" || status === "filing") {
+    // A stamped sheet descends behind the lip of the red out-tray.
+    parts.push(rect(17,19,10,5,INK),rect(18,20,8,3,"#7b344a"),paw(9,19));
+    const paper = group(18,14,8,9,[
+      rect(0,0,8,9,INK),rect(1,1,6,7,"#fff1d5"),rect(2,2,4,1,"#6886ae"),rect(2,4,3,1,"#6886ae"),
+      rect(4,6,1,1,"#3a906d"),rect(5,5,1,1,"#3a906d"),rect(0,5,2,2,palette.light),
+    ]);
+    if (status === "filing") {
+      glide(paper,"top",9,16,1550);
+      glide(paper,"left",14,18,1550);
+    }
+    parts.push(paper,rect(17,21,10,3,"#ce6061"),rect(17,21,10,1,"#ffac78"),rect(20,22,4,1,"#ffedbd"));
+    for (const [x,y,ink] of [[4,10,"#ffd777"],[25,10,"#fff0a4"]]) {
+      parts.push(glide(group(x,y,3,3,[rect(0,1,3,1,ink),rect(1,0,1,3,ink)]),"top",y,y-3,1280));
+    }
   } else {
-    const z = div().absolute().left(24 * scale).top(9 * scale).w(4 * scale).h(4 * scale)
-      .children([rect(0, 0, 3, 1, "#cfb9ff"), rect(1, 1, 1, 1, "#cfb9ff"), rect(0, 2, 3, 1, "#cfb9ff")]);
-    parts.push(glide(z, "top", 9, 4, 1900).loop("opacity", { from: 1, to: 0.25, period: 1900 }));
+    // Raise the mug to the mouth. The steam drifts above the rim.
+    const steam = group(2,-4,5,4,[rect(0,1,1,2,"#e9dfcc"),rect(1,0,1,1,"#fff3df"),rect(3,1,1,2,"#f6ebdd")]);
+    glide(steam,"top",-2,-5,1700).loop("opacity",{from:0.95,to:0.25,period:1700});
+    const cup = group(11,18,10,6,[steam,rect(0,0,8,6,INK),rect(1,1,6,4,"#ffe2be"),
+      rect(1,1,6,1,"#8e5037"),rect(1,4,6,1,"#f3ad71"),rect(7,1,3,1,"#ffe2be"),
+      rect(9,2,1,2,"#ffe2be"),rect(7,4,3,1,"#ffe2be"),
+      rect(-1,2,2,2,palette.light),rect(7,3,2,2,palette.light)]);
+    parts.push(glide(cup,"top",18,15,3200));
   }
   return div().relative().flex_none().w(30 * scale).h(32 * scale).children(parts);
 }
