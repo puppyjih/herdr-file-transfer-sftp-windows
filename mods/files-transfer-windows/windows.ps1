@@ -70,8 +70,37 @@ function RejectNestedCopy([string]$src,[string]$dir){
     throw 'Choose a destination outside the source folder'
   }
 }
+function MoveEntry([string]$path,[string]$destination) {
+  $src=Full $path
+  $dir=Full $destination
+  $parent=[IO.Path]::GetDirectoryName($src)
+  if(!$parent -or $src -eq $env:USERPROFILE){throw 'Cannot move a drive root or home folder'}
+  if(![IO.Directory]::Exists($dir)){throw 'Destination folder does not exist'}
+  foreach($start in @($parent,$dir)){
+    for($folder=$start;$folder;$folder=[IO.Path]::GetDirectoryName($folder)){NoLink $folder}
+  }
+  NoLink $src
+  RejectNestedCopy $src $dir
+  if($parent.TrimEnd('\') -eq $dir.TrimEnd('\')){return $false}
+  $to=Join-Path $dir (Name ([IO.Path]::GetFileName($src)))
+  if($q.policy -in @('keep','replace','avoid')){return (Publish $src $dir ([IO.Path]::GetFileName($src)))}
+  if(Test-Path -LiteralPath $to){throw 'An item with that name already exists'}
+  if([IO.Directory]::Exists($src)){[IO.Directory]::Move($src,$to)}else{[IO.File]::Move($src,$to)}
+  $true
+}
 function Publish([string]$src,[string]$dir,[string]$n) {
   $n=Name $n; $isDir=[IO.Directory]::Exists($src)
+  # Replacement is an explicit, file-only choice. Recheck the snapshot at publish time.
+  if($q.policy -eq 'replace'){
+    $to=[IO.Path]::Combine($dir,$n)
+    if($isDir -or (Full $src) -eq (Full $to) -or ![IO.File]::Exists($to)){throw 'Destination changed. Retry to confirm.'}
+    NoLink $to
+    $before=Get-Item -LiteralPath $to -Force
+    $stamp="$($before.Length):$($before.LastWriteTimeUtc.Ticks):$($before.CreationTimeUtc.Ticks)"
+    if(!$q.expected -or $stamp -cne $q.expected){throw 'Destination changed. Retry to confirm.'}
+    [IO.File]::Replace($src,$to,[System.Management.Automation.Language.NullString]::Value)
+    return $to
+  }
   $ext=if($isDir -or $n.StartsWith('.')){''}else{[IO.Path]::GetExtension($n)}
   $stem=$n.Substring(0,$n.Length-$ext.Length)
   for($i=0;$i -lt 10000;$i++) {
@@ -130,6 +159,18 @@ function Scp([string[]]$items,[string]$status) {
   finally { $ErrorActionPreference=$old }
   if($code -ne 0){throw "SCP exit ${code}: $($result -join [Environment]::NewLine)"}
 }
+function Set-ReceivedTime([string]$path,[DateTime]$now,[string]$status) {
+  NoLink $path
+  if([IO.Directory]::Exists($path)){
+    foreach($child in [IO.Directory]::EnumerateFileSystemEntries($path)){
+      CheckCancel $status
+      Set-ReceivedTime $child $now $status
+    }
+    [IO.Directory]::SetLastWriteTimeUtc($path,$now)
+  } else {
+    [IO.File]::SetLastWriteTimeUtc($path,$now)
+  }
+}
 function Worker {
   $status=JobPath $q.status; $stage=$null; $dir=$null; $dest=@()
   try {
@@ -144,6 +185,8 @@ function Worker {
       [IO.File]::WriteAllText($status+'.progress',(Json @{path=$staged;total=$total}),$utf8)
       if($q.remote){Scp @('-r','-p','-B','-o','BatchMode=yes','-o','ConnectTimeout=15','--',[string]$q.source,($staged -replace '\\','/')) $status}
       else {Clone (Full $q.source) $staged $status}
+      CheckCancel $status
+      Set-ReceivedTime $staged ([DateTime]::UtcNow) $status
       CheckCancel $status
       $dest=@(Publish $staged $dir $n)
     } elseif($q.kind -eq 'upload-local') {
@@ -248,8 +291,18 @@ try {
       foreach($suffix in @('','.log','.dest','.request.json','.progress','.cancel','.worker','.tmp')){if(Test-Path -LiteralPath ($status+$suffix)){Remove-Item -LiteralPath ($status+$suffix) -Force}}
       Json $true;break
     }
+    'drives' {
+      $volumes=@([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -in @('Fixed','Removable','Network') } | ForEach-Object { $_.Name -replace '\\','/' })
+      Json $volumes;break
+    }
+    'browse' {
+      $dir=Full $q.path
+      if(![IO.Directory]::Exists($dir)){throw 'Folder not found'}
+      Start-Process -FilePath explorer.exe -ArgumentList ('"'+$dir.TrimEnd('\')+'\."')
+      Json $true;break
+    }
     'list' {
-      $items=@(Get-ChildItem -LiteralPath (Full $q.path) -Force | Where-Object {$_.Name -ne '.git' -and $_.Name -notmatch '^\.herdr-(upload|download)\.'} | Select-Object -First 501 | ForEach-Object {@{name=$_.Name;dir=$_.PSIsContainer;mtime=([DateTimeOffset]$_.LastWriteTimeUtc).ToUnixTimeMilliseconds();size=$_.Length}})
+      $items=@(Get-ChildItem -LiteralPath (Full $q.path) -Force | Where-Object {$_.Name -ne '.git' -and $_.Name -notmatch '^\.herdr-(upload|download|zip)\.'} | Select-Object -First 5001 | ForEach-Object {@{name=$_.Name;dir=$_.PSIsContainer;hidden=[bool]($_.Attributes -band [IO.FileAttributes]::Hidden);mtime=([DateTimeOffset]$_.LastWriteTimeUtc).ToUnixTimeMilliseconds();size=$_.Length}})
       Json @($items);break
     }
     'size' { Json (Get-Item -LiteralPath (Full $q.path)).Length;break }
@@ -269,7 +322,19 @@ try {
       Json @($names);break
     }
     'stage-remove' { RemoveStage (Full $q.path) (Full $q.destination); Json $true;break }
-    'clipboard-files' { Add-Type -AssemblyName System.Windows.Forms; Json @([Windows.Forms.Clipboard]::GetFileDropList());break }
+    'clipboard-files' {
+      Add-Type -AssemblyName System.Windows.Forms
+      for($attempt=1;$attempt -le 3;$attempt++){
+        try {
+          $files=[string[]]@([Windows.Forms.Clipboard]::GetFileDropList() | ForEach-Object { [string]$_ })
+          break
+        }catch{
+          if($attempt -eq 3){throw}
+          Start-Sleep -Milliseconds 75
+        }
+      }
+      Json $files;break
+    }
     'copy-path' { Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::SetText([string]$q.path); Json $true;break }
     'reveal' { Start-Process explorer.exe -ArgumentList ('/select,"'+(Full $q.path)+'"') -WindowStyle Hidden; Json $true;break }
     'open' { Start-Process -FilePath (Full $q.path) -WindowStyle Hidden; Json $true;break }
@@ -286,6 +351,7 @@ try {
       if([IO.Directory]::Exists($p)){[IO.Directory]::Move($p,$to)}else{[IO.File]::Move($p,$to)}
       Json $true;break
     }
+    'move-entry' {Json (MoveEntry $q.path $q.destination);break}
     'trash' {
       $p=Full $q.path; $root=Full $q.root
       if($p -eq $root -or $p -eq [IO.Path]::GetPathRoot($p) -or $p -eq $env:USERPROFILE){throw 'Refusing to remove root/home/current folder'}

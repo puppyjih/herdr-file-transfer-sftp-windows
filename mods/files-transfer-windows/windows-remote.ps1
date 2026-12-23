@@ -18,6 +18,17 @@ function NoLink([string]$p){
 function Publish([string]$src,[string]$dir,[string]$n){
   Name $n
   $isDir=[IO.Directory]::Exists($src)
+  # Replacement is an explicit, file-only choice. Recheck the snapshot at publish time.
+  if($q.policy -eq 'replace'){
+    $to=[IO.Path]::Combine($dir,$n)
+    if($isDir -or (Full $src) -eq (Full $to) -or ![IO.File]::Exists($to)){throw 'Destination changed. Retry to confirm.'}
+    NoLink $to
+    $before=Get-Item -LiteralPath $to -Force
+    $stamp="$($before.Length):$($before.LastWriteTimeUtc.Ticks):$($before.CreationTimeUtc.Ticks)"
+    if(!$q.expected -or $stamp -cne $q.expected){throw 'Destination changed. Retry to confirm.'}
+    [IO.File]::Replace($src,$to,[System.Management.Automation.Language.NullString]::Value)
+    return $n
+  }
   $ext=if($isDir -or $n.StartsWith('.')){''}else{[IO.Path]::GetExtension($n)}
   $stem=$n.Substring(0,$n.Length-$ext.Length)
   for($i=0;$i -lt 10000;$i++){
@@ -29,10 +40,60 @@ function Publish([string]$src,[string]$dir,[string]$n){
   }
   throw 'Too many names already exist'
 }
+function CopyNode([string]$src,[string]$dest){
+  NoLink $src
+  if([IO.Directory]::Exists($src)){
+    [IO.Directory]::CreateDirectory($dest) | Out-Null
+    foreach($child in Get-ChildItem -LiteralPath $src -Force){
+      CopyNode $child.FullName (Join-Path $dest $child.Name)
+    }
+  }else{[IO.File]::Copy($src,$dest,$false)}
+}
+function TransferEntry([string]$path,[string]$destination,[bool]$move){
+  $src=Full $path
+  $dir=Full $destination
+  $parent=[IO.Path]::GetDirectoryName($src)
+  if(!$parent -or $src -eq $env:USERPROFILE){throw 'Cannot transfer a drive root or home folder'}
+  if(![IO.Directory]::Exists($dir)){throw 'Destination folder does not exist'}
+  foreach($start in @($parent,$dir)){
+    for($folder=$start;$folder;$folder=[IO.Path]::GetDirectoryName($folder)){NoLink $folder}
+  }
+  NoLink $src
+  $isDir=[IO.Directory]::Exists($src)
+  if($isDir -and ($dir.TrimEnd('\')+'\').StartsWith($src.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){
+    throw 'Choose a destination outside the source folder'
+  }
+  $n=[IO.Path]::GetFileName($src)
+  Name $n
+  if($move){
+    if($parent.TrimEnd('\') -eq $dir.TrimEnd('\')){return $false}
+    if($q.policy -in @('keep','replace','avoid')){return (Publish $src $dir $n)}
+    $dest=Join-Path $dir $n
+    if(Test-Path -LiteralPath $dest){throw 'An item with that name already exists'}
+    if($isDir){[IO.Directory]::Move($src,$dest)}else{[IO.File]::Move($src,$dest)}
+    return $true
+  }
+  $stage=Join-Path $dir ('.herdr-upload.'+[Guid]::NewGuid().ToString('N'))
+  [IO.Directory]::CreateDirectory($stage) | Out-Null
+  try {
+    $item=Join-Path $stage $n
+    CopyNode $src $item
+    Publish $item $dir $n
+  } finally {
+    if((Full ([IO.Path]::GetDirectoryName($stage))).TrimEnd('\') -ne $dir.TrimEnd('\') -or
+       [IO.Path]::GetFileName($stage) -notmatch '^\.herdr-upload\.[a-f0-9]{32}$'){throw 'Invalid staging path'}
+    NoLink $stage
+    Remove-Item -LiteralPath $stage -Recurse -Force
+  }
+}
 try{
   switch($q.action){
+    'drives' {
+      $volumes=@([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -in @('Fixed','Removable','Network') } | ForEach-Object { $_.Name -replace '\\','/' })
+      Json $volumes;break
+    }
     'list'{
-      Json @(Get-ChildItem -LiteralPath (Full $q.path) -Force | Where-Object {$_.Name -ne '.git' -and $_.Name -notmatch '^\.herdr-(upload|download)\.'} | Select-Object -First 501 | ForEach-Object {@{name=$_.Name;dir=$_.PSIsContainer;mtime=([DateTimeOffset]$_.LastWriteTimeUtc).ToUnixTimeMilliseconds();size=$_.Length}})
+      Json @(Get-ChildItem -LiteralPath (Full $q.path) -Force | Where-Object {$_.Name -ne '.git' -and $_.Name -notmatch '^\.herdr-(upload|download|zip)\.'} | Select-Object -First 5001 | ForEach-Object {@{name=$_.Name;dir=$_.PSIsContainer;hidden=[bool]($_.Attributes -band [IO.FileAttributes]::Hidden);mtime=([DateTimeOffset]$_.LastWriteTimeUtc).ToUnixTimeMilliseconds();size=$_.Length}})
       break
     }
     'size'{Json (Get-Item -LiteralPath (Full $q.path)).Length;break}
@@ -46,6 +107,8 @@ try{
     'new-file'{$p=Full $q.path;Name ([IO.Path]::GetFileName($p));[IO.File]::Open($p,[IO.FileMode]::CreateNew).Dispose();Json $true;break}
     'new-folder'{$p=Full $q.path;Name ([IO.Path]::GetFileName($p));if(Test-Path -LiteralPath $p){throw 'Name already exists'};New-Item -ItemType Directory -Path $p | Out-Null;Json $true;break}
     'rename'{$p=Full $q.path;$to=Full $q.to;Name ([IO.Path]::GetFileName($to));if([IO.Directory]::Exists($p)){[IO.Directory]::Move($p,$to)}else{[IO.File]::Move($p,$to)};Json $true;break}
+    'move-entry'{Json (TransferEntry $q.path $q.destination $true);break}
+    'copy-entry'{Json (TransferEntry $q.path $q.destination $false);break}
     'stage-create'{
       $dir=Full $q.path
       if(![IO.Directory]::Exists($dir)){throw 'Upload folder does not exist'}

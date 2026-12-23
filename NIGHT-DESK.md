@@ -8,19 +8,46 @@ Windows용 Herdr 데스크톱 레이아웃입니다. Night Desk의 레이아웃,
 - `mods/night-desk-spaces`와 `mods/night-desk-pane`이 공간 목록과 터미널 이름표를 그립니다.
 - `mods/night-desk-brand`, `mods/night-desk-status`, `mods/night-desk-switcher`가 헤더, 하단 바와 작업공간 전환을 담당합니다.
 
-## 설치
+## Windows에서 설치 및 업데이트
 
-Windows에서 **Herdr Desktop 0.1.18 이상**을 설치하고 한 번 실행한 뒤 PowerShell에서 아래 명령을 실행합니다.
+1. **Herdr Desktop 0.1.18 이상**을 설치하고 평소 사용하는 Windows 계정으로 한 번 실행합니다.
+2. [최신 ZIP 받기](https://github.com/puppyjih/herdr-file-transfer-sftp-windows/archive/refs/heads/main.zip)를 눌러 내려받고 **모두 압축 풀기**를 선택합니다.
+3. 압축을 푼 폴더에서 **`install.cmd`를 더블클릭**합니다. 자동으로 전환되지 않으면 Herdr의 **Settings → Look → night-desk**를 선택합니다.
+
+기본 설치에는 관리자 권한, Git, PowerShell 스크립트 실행이 필요 없습니다. Windows의 Robocopy로 현재 사용자의 `%USERPROFILE%\.config\herdr-app`에 설치합니다. `HERDR_APP_HOME` 설정이 있으면 그 경로를 따릅니다.
+
+**업데이트**할 때도 최신 ZIP을 새 폴더에 풀고 같은 파일을 실행합니다. 기존 모듈은 설정 폴더 아래 `data\night-desk-installer\backup-cmd-…\mods`에 백업한 뒤 Files와 Night Desk 모듈을 갱신합니다. 모듈 코드를 직접 수정했다면 백업에서 변경분을 확인하세요. 기존 Night Desk 레이아웃과 테마 파일, 단축키, PowerShell 프로필은 보존합니다.
+
+CMD에서 원하는 옵션으로 실행할 수도 있습니다.
+
+| 명령 | 동작 |
+| --- | --- |
+| `install.cmd` | Night Desk와 Files를 설치하거나 갱신하고 화면 전환을 시도합니다. |
+| `install.cmd --no-activate` | 설치 후 현재 레이아웃을 유지합니다. |
+| `install.cmd --files-only` | 이미 설치된 Files 모듈만 갱신합니다. |
+
+설치 후 Windows 파일 작업에는 PowerShell과 .NET이 쓰입니다. 회사 정책으로 PowerShell 자체가 차단된 PC에서는 일부 기능이 제한됩니다. 원격 전송에는 Windows OpenSSH가 필요합니다. 창 이동, Codex 잔량과 완료함에는 Python 3이 필요하며 Codex 기능은 로컬 Codex 기록을 사용합니다.
+
+## 검색, 복구, 장비와 파일 미리보기
+
+하단 바에서 **검색 · 복구 · 장비**를 엽니다. 자동 복구용 PowerShell 시작 코드와 아래 단축키는 선택 사항입니다. PowerShell 스크립트 실행이 허용된 PC에서는 설치 후 다음 명령으로 추가합니다. 사용자 지정 설치 경로를 썼다면 `-AppHome`에 같은 경로를 지정합니다.
 
 ```powershell
-git clone https://github.com/puppyjih/herdr-file-transfer-sftp-windows.git
-cd herdr-file-transfer-sftp-windows
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\install-night-desk.ps1
+.\tools\enable-night-desk.ps1 -AppHome "$HOME\.config\herdr-app"
 ```
 
-설치 스크립트가 레이아웃, 테마, Files 모드를 기본 설정 폴더인 `%USERPROFILE%/.config/herdr-app`에 복사합니다. 실행 중인 Herdr에서 자동으로 전환됩니다. Herdr가 닫혀 있다면 다음 실행 시 **Settings → Look → night-desk**에서 선택합니다. 기존 Files 모드가 있으면 그 모드를 사용하고, 바뀌는 Night Desk 파일은 `data/night-desk-installer`에 백업합니다. `-NoActivate`로 설치만 할 수 있습니다.
+이미 등록된 키는 유지하며 변경 전 설정과 프로필은 `data/night-desk-installer`에 백업합니다. 기존 PowerShell 설치 방식을 쓰려면 `.\install-night-desk.ps1 -UpdateFiles`를 실행하세요. `-EnableRecovery`를 함께 지정하면 위 작업까지 진행합니다.
 
-창 이동, Codex 잔량과 완료함은 Python 3이 설치되어 있어야 작동합니다. Codex 기능에는 로컬 Codex 기록이 필요합니다. 원격 Files 전송에는 Windows OpenSSH가 필요합니다.
+| 기능 | 사용법 |
+| --- | --- |
+| 검색 `Ctrl+Shift+G` | 프로젝트, 탭, Codex 대화의 제목·폴더·본문을 찾습니다. ↑↓와 Enter 또는 클릭으로 열린 창으로 이동하거나 대화를 새 탭에서 이어 엽니다. 원격 기록은 연결된 장비를 선택한 경우에만 조회합니다. |
+| 복구 `Ctrl+Shift+R` | 자동 복구를 켜고 끕니다. 같은 제목을 구분하기 어려운 창은 대화를 직접 지정합니다. 재부팅 후 자동으로 열리지 않은 기록은 목록에서 수동으로 열 수 있습니다. |
+| 장비 `Ctrl+Shift+M` | 이 PC와 등록된 원격 장비의 연결 상태를 봅니다. 화면이 열린 동안 연결된 장비의 CPU, 메모리, 시스템 볼륨 사용량을 갱신합니다. |
+| Files `Space` | 파일을 한 번 클릭해 선택하고 Space로 이미지나 글을 미리 봅니다. Space, Esc, 뒤로 또는 상위로 닫습니다. Enter와 더블클릭으로도 열 수 있습니다. |
+
+복구 대상은 이 PC에서 Herdr가 유지하는 PowerShell 터미널입니다. 약 8초마다 현재 대화의 ID, 제목, 폴더와 창 식별 정보를 `data/night-desk-status/recovery`에 저장합니다. 같은 이름의 대화가 여럿일 때는 열린 창의 최근 문장을 로컬에서 대조합니다. Windows가 다시 시작되거나 다시 로그인한 뒤 Herdr가 같은 터미널을 복원하면, 창과 작업 폴더를 확인하고 `codex --no-daemon resume <대화 ID>`를 한 번 실행합니다. 중단된 명령은 재실행하지 않습니다.
+
+대화 검색에는 대상 장비의 Python 3.9 이상과 Codex의 `state_5.sqlite`가 필요합니다. `thread_history_1.sqlite`가 있으면 그 안의 사용자 메시지와 응답 본문도 검색합니다. 원격 장비가 연결되지 않으면 장비 탭에 이유가 표시됩니다.
 
 Codex 잔량과 서브에이전트 표시는 이 PC의 Codex 및 Python 3을 사용합니다. 책상 위치와 공간 목록 순서는 Herdr의 `data`에서, 터미널에 붙인 별명은 `night-desk-names.json`에서 관리합니다. 라이선스와 원본 출처는 [NOTICE-NIGHT-DESK](NOTICE-NIGHT-DESK)에 있습니다.
 
@@ -29,3 +56,17 @@ Codex 잔량과 서브에이전트 표시는 이 PC의 Codex 및 Python 3을 사
 하단 **완료함**에는 Night Desk에서 확인된 로컬 Codex 대화의 완료 결과가 모입니다. 처음 적용하기 전 결과는 **전체**에 있고, 이후 완료된 작업은 **미확인**에 나타납니다. 같은 메인 작업의 답변은 한 묶음이며, 답변을 열거나 직접 읽음으로 표시하면 읽음 상태가 저장됩니다.
 
 Herdr Desktop 0.1.18에서 로컬 터미널 제목 바를 잡고 끌면 실행 중인 터미널을 옮길 수 있습니다. 다른 창의 가운데에 놓으면 전체 영역을 표시하고 자리를 교환합니다. 가장자리에서는 붙일 절반 영역을 표시합니다. 기존 탭 제목에 놓으면 그 탭에 추가되고, 탭 줄의 빈 곳이나 **+ 새 탭에 놓기**에 놓으면 새 탭으로 분리됩니다. 제목이나 역할을 클릭하면 이름을 편집합니다. 제목 바 끌기는 같은 로컬 작업공간 안에서 동작합니다.
+
+## Files 탐색기와 ZIP
+
+오른쪽 Files의 **탐색기**를 누르면 현재 장비와 폴더를 고정한 새 탭이 열립니다. 화면이 넓으면 왼쪽에서 드라이브, 홈, 다운로드, 즐겨찾기와 최근 폴더를 선택할 수 있습니다. 로컬 폴더의 폴더 아이콘은 Windows 탐색기, macOS Finder 또는 Linux 기본 파일 관리자를 엽니다.
+
+- **이동**  상위 폴더로 가려면 ↑를 누릅니다. 시계 아이콘에서 이전 위치와 다음 위치를 선택합니다. 주소의 폴더명을 누르면 해당 위치로 이동하고 마지막 폴더명이나 Ctrl+L로 경로를 직접 편집합니다. ★는 장비별 즐겨찾기입니다.
+- **선택**  한 번 클릭해 선택하고 두 번 클릭하거나 Enter로 엽니다. Ctrl 또는 Cmd로 여러 항목을 선택하고 Shift로 범위를 선택합니다. 같은 장비의 폴더 위에 끌면 이동하고 Ctrl을 누른 채 끌면 복사합니다. 다른 장비로 끌면 복사합니다.
+- **ZIP**  파일 올리기, 드롭, 붙여넣기로 ZIP을 전송해도 자동으로 풀리지 않습니다. ZIP 하나를 선택하거나 미리보기로 열면 압축 풀기가 나타납니다. 우클릭으로도 새 폴더에 풀 수 있습니다. 여러 항목을 선택하거나 일반 파일 및 폴더를 선택하면 ZIP 압축을 사용할 수 있습니다.
+- **내려받기**  기본값은 ‘매번 선택’입니다. 여러 파일을 한 번에 선택해도 폴더 선택 창은 한 번만 열립니다. 취소하면 전송이 시작되지 않습니다. 설정에서 ‘지정 폴더’를 선택하면 분할 보기의 왼쪽 폴더, Git 프로젝트, 장비 기본값, 시스템 다운로드 순으로 적용됩니다. 지정 폴더 사용 중에도 우클릭으로 다른 저장 위치를 선택할 수 있습니다. 분할 보기의 왼쪽 화살표와 폴더로 직접 끌어 놓기는 그 위치로 보냅니다. 내려받은 파일과 폴더의 수정 날짜는 각 항목을 받은 시각으로 기록합니다.
+- **붙여넣기**  시스템 파일 관리자 또는 Files에서 파일과 폴더를 복사합니다. 폴더를 우클릭하면 그 안에, 파일 또는 목록 배경을 우클릭하면 현재 위치에 붙여넣습니다. 여러 항목이 선택되면 현재 위치를 사용합니다. 시스템 클립보드에 접근할 수 없을 때도 Files에서 복사한 항목은 사용할 수 있습니다. 일반 텍스트를 파일로 전송하지 않습니다.
+- **이름 중복**  충돌이 있을 때 ‘둘 다 유지’, ‘건너뛰기’, ‘덮어쓰기’, ‘묶음 취소’를 선택합니다. 둘 다 유지는 새 파일에 번호를 붙입니다. 덮어쓰기는 서로 다른 일반 파일에만 사용할 수 있습니다. ‘남은 중복 항목에도 적용’은 이번 묶음에만 적용됩니다. 대화상자가 닫히면 전송 기록에서 ‘선택’을 눌러 다시 엽니다.
+- **전송 기록**  한 번에 선택한 항목은 한 묶음으로 표시됩니다. 왼쪽 화살표로 접거나 펼치고 파일별 상태와 저장된 이름을 확인할 수 있습니다. 완료한 최근 20개 묶음을 현재 Files 화면에 유지합니다. 각 파일은 개별적으로 저장되므로 일부 실패나 취소 시 이미 완료한 파일은 남아 있습니다.
+- **지원 범위**  ZIP 작업은 파일이 있는 장비에서 실행합니다. Windows는 PowerShell과 .NET, Linux와 macOS는 Python 3.8 이상을 사용합니다. 원격 파일을 전송하려면 OpenSSH와 비대화형 로그인 환경이 필요합니다. Linux에서 외부 파일 복사 후 붙여넣기는 wl-paste 또는 xclip이 필요합니다. 파일 선택과 외부 드롭은 별도로 사용할 수 있습니다.
+- **표시와 처리 한도**  폴더 하나당 최대 5,000개를 160개씩 표시합니다. ZIP 미리보기는 처음 200개, 압축과 풀기는 최대 50,000개와 원본 크기 합계 16GiB까지 지원합니다. 암호화된 ZIP, 심볼릭 링크와 특수 파일은 지원하지 않습니다. 같은 이름이 있으면 새 이름 뒤에 번호를 붙입니다. ZIP 원본은 유지됩니다.

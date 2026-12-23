@@ -12,6 +12,24 @@ export function parentPath(path) {
   return cut<0?value:browserPath(value.slice(0,cut)||"/");
 }
 export const joinPath=(root,name)=>`${browserPath(root).replace(/\/$/,"")}/${name}`;
+export const sameMachine = (left, right) => (left ?? null) === (right ?? null);
+function comparedPath(path) {
+  const value = browserPath(path);
+  return /^(?:[A-Za-z]:\/|\/\/)/.test(value) ? value.toLowerCase() : value;
+}
+export function fileOperationAllowed(batch, destination, on, move) {
+  if (!batch?.rootPath || !batch.items?.length || !destination) return false;
+  if (/[\x00-\x1f]/.test(batch.rootPath + destination) || batch.items.some(item =>
+    !item.name || item.name === "." || item.name === ".." || /[/\\\x00-\x1f]/.test(item.name))) return false;
+  if (!sameMachine(batch.on, on)) return !move && (!batch.on || !on);
+  const target = comparedPath(destination);
+  if (move && target === comparedPath(batch.rootPath)) return false;
+  return !batch.items.some(item => {
+    if (!item.dir) return false;
+    const from = comparedPath(joinPath(batch.rootPath, item.name));
+    return target === from || target.startsWith(from + "/");
+  });
+}
 export function folderAddress(text, windows) {
   const path=text.trim();
   if(/[\x00-\x1f]/.test(path))return null;
@@ -27,6 +45,7 @@ export function sortedEntries(entries, field="name", direction=1) {
   return [...entries].sort((a,b)=>{
     const kind=Number(b.dir)-Number(a.dir);
     if(kind)return kind;
+    if (field === "type") return kind(a).localeCompare(kind(b))*direction || name(a,b);
     if(field==="mtime" || field==="size"){
       const validA=Number.isFinite(a[field]),validB=Number.isFinite(b[field]);
       if(validA!==validB)return validA?-1:1;
@@ -71,4 +90,30 @@ export function modifiedLabel(stamp) {
   const date=new Date(stamp),pad=n=>String(n).padStart(2,"0");
   if(!Number.isFinite(date.getTime()))return "—";
   return `${String(date.getFullYear()).slice(-2)}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function trail(path) {
+  const value = browserPath(path);
+  if (!value) return [];
+  const root = value.match(/^\/\/[^/]+\/[^/]+|^[a-z]:\/|^\//i)?.[0] ?? "";
+  const rows = root ? [{ path:root, name:root.replace(/:\/$/,":") }] : [];
+  let parent = root;
+  for (const name of value.slice(root.length).split("/").filter(Boolean)) {
+    parent = joinPath(parent,name);
+    rows.push({name,path:parent});
+  }
+  return rows;
+}
+
+export function kind(entry) {
+  if (entry.dir) return "파일 폴더";
+  const dot = entry.name.lastIndexOf(".");
+  if (dot <= 0 || dot === entry.name.length-1) return "파일";
+  const ext = entry.name.slice(dot+1).toUpperCase();
+  return ext==="ZIP" ? "ZIP 압축 파일" : ext+" 파일";
+}
+
+export function recordPath(values, path, limit=60) {
+  if (path && path!==values[values.length-1]) values.push(path);
+  if (values.length>limit) values.shift();
 }

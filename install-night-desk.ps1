@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$AppHome = $env:HERDR_APP_HOME,
+    [switch]$EnableRecovery,
+    [switch]$UpdateFiles,
     [switch]$NoActivate
 )
 
@@ -41,10 +43,19 @@ function Copy-PackageFile([string]$Relative) {
 }
 
 $filesTarget = Join-Path $mover $filesMod
+[IO.Directory]::CreateDirectory($mover) | Out-Null
 if (Test-Path -LiteralPath $filesTarget) {
     foreach ($file in @('mod.json', 'main.js')) {
         if (-not (Test-Path -LiteralPath (Join-Path $filesTarget $file) -PathType Leaf)) {
             throw "The existing Files module is incomplete: $filesTarget"
+        }
+    }
+    if ($UpdateFiles) {
+        Get-ChildItem -LiteralPath (Join-Path $package "mods\$filesMod\ui") -Filter '*.svg' -File | ForEach-Object {
+            Copy-PackageFile "mods\$filesMod\ui\$($_.Name)"
+        }
+        foreach ($name in @('browser.js','windows.js','windows.ps1','windows-remote.ps1','ssh.js','archive.ps1','archive.py','archive.js','explorer.js','transfers.js','main.js')) {
+            Copy-PackageFile "mods\$filesMod\$name"
         }
     }
 } else {
@@ -72,6 +83,9 @@ foreach ($name in $modules) {
 }
 Copy-PackageFile 'themes\night-desk.json'
 Copy-PackageFile 'layouts\night-desk.json'
+if ($EnableRecovery) {
+    & (Join-Path $package 'tools\enable-night-desk.ps1') -AppHome $AppHome
+}
 
 Write-Output "Night Desk installed in $AppHome"
 if (Test-Path -LiteralPath $backup) { Write-Output "Replaced files backed up to $backup" }

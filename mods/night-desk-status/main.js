@@ -1,7 +1,8 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, checking, closeOverlay, focused, openOverlay, panes, props, run, setShared, shared, spaces, theme } from "herdr";
+import { agents, checking, closeOverlay, focused, nextCommand, openOverlay, panes, props, run, setShared, shared, spaces, theme } from "herdr";
 import { InboxFeed, InboxWindow, inboxCount } from "./inbox.js";
+import { captureSessions, DeskTools, openDeskTools } from "./tools.js";
 
 function action(id, label, tip, click, t) {
   return div().id(id).flex_none().px(6).h(21).flex().items_center().rounded(4)
@@ -16,6 +17,10 @@ function countChip(color, label) {
 
 export default class NightDeskStatus extends View {
   init(_props, cx) {
+    if (props()?.tools) {
+      this.tools = new DeskTools(props().tools, cx);
+      return;
+    }
     if (props()?.inbox) {
       this.inbox = new InboxWindow();
       return;
@@ -24,6 +29,14 @@ export default class NightDeskStatus extends View {
     this.feed = new InboxFeed();
     this.feed.refresh(cx);
     cx.timer.every(6000, cx => this.feed.refresh(cx));
+    captureSessions(cx);
+    cx.timer.every(8000, cx => captureSessions(cx));
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        if (["search", "recover", "machines"].includes(command)) openDeskTools(command);
+      }
+    });
   }
 
   openInbox() {
@@ -57,6 +70,7 @@ export default class NightDeskStatus extends View {
 
   render() {
     const t = theme();
+    if (this.tools) return this.tools.render(t);
     if (this.inbox) return this.inbox.render(t);
     const list = agents();
     const blocked = list.filter(agent => agent.status === "blocked");
@@ -93,6 +107,12 @@ export default class NightDeskStatus extends View {
       .when(done > 0, bar => bar.child(countChip("#a6e3a1", done + " Done")))
       .when(idle > 0, bar => bar.child(countChip(t.muted, idle + " Idle")))
       .child(div().flex_1())
+      .child(action("night-desk-search", "검색", "프로젝트와 Codex 대화 검색 · Ctrl+Shift+G",
+        () => openDeskTools("search"), t))
+      .child(action("night-desk-recovery", "복구", "재부팅 시 복구할 대화 · Ctrl+Shift+R",
+        () => openDeskTools("recover"), t))
+      .child(action("night-desk-machines", "장비", "장비 상태 및 사용량 · Ctrl+Shift+M",
+        () => openDeskTools("machines"), t))
       .child(action("night-desk-inbox-button", unread ? "완료함 " + unread : "완료함", "미확인 Codex 완료 결과",
         () => this.openInbox(), t).on_mouse_down("left", event => { this.inboxPoint = event.position; })
         .when(unread > 0, chip => chip.text_color(t.accent).border_color(t.accent)))

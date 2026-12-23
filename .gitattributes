@@ -1,0 +1,2 @@
+# Keep batch syntax intact when downloading the repository as a ZIP.
+install.cmd -text whitespace=cr-at-eol

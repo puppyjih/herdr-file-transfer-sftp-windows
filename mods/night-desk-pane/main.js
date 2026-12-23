@@ -116,11 +116,12 @@ export default class NightDeskPane extends View {
     const target = shared(PANE_DRAG) && shared(PANE_TARGET);
     const targetLabel = target?.pane === pane ? DROP_LABEL[target.direction] : null;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
-    const avatar = address
+    const fileBrowser = p.mod === "files-transfer-windows";
+    const avatar = fileBrowser ? svg("mods/workspace-chrome/folder.svg").size(18).text_color(t.accent) : address
       ? portrait(address, 30)
       : div().flex_none().size(24).rounded(6).bg(t.raised).flex().items_center().justify_center().text_size(12).text_color(t.muted).child(">_");
     const custom = (shared("night-desk.names") ?? {})[pane] ?? {};
-    const title = custom.name ?? ((((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name) || "shell");
+    const title = fileBrowser ? (custom.name ?? "파일 탐색기") : custom.name ?? ((((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name) || "shell");
     const chip = (text, color, spin) => h_flex().flex_none().gap(5).px(8).h(20).items_center().rounded(10).bg(color + "26").text_size(10.5).font_semibold().text_color(color)
       .when(Boolean(spin), el => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(color).spin(900)))
       .child(text);
@@ -161,7 +162,7 @@ export default class NightDeskPane extends View {
       .child(avatar)
       .child(h_flex().flex_none().gap(7).items_center()
         .child(edit("name", div().id(`pn-${pane}`).truncate().max_w(220).px(3).rounded(4).font_semibold().text_color(t.foreground).child(title), 170))
-        .child(edit("role", div().id(`pr-${pane}`).flex_none().px(7).h(19).flex().items_center().rounded(5).bg("#89b4fa1f").text_size(10.5).text_color("#b4befe").child(custom.role ?? ROLE(p)), 120)))
+        .when(!fileBrowser, group=>group.child(edit("role", div().id(`pr-${pane}`).flex_none().px(7).h(19).flex().items_center().rounded(5).bg("#89b4fa1f").text_size(10.5).text_color("#b4befe").child(custom.role ?? ROLE(p)), 120))))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
       .when(Boolean(targetLabel), el => el.child(div().flex_none().text_size(10).text_color(t.accent).child(targetLabel)))
       .when(Boolean(status), el => el.child(status))

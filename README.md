@@ -4,34 +4,49 @@ Windows file-transfer mod for Herdr. Uses OpenSSH scp (SFTP by default with mode
 
 Windows adaptation of [Files Transfer by vladimiryakimenko](https://github.com/vladimiryakimenko/herdr-files-transfer), based on File Icons and Herdr's built-in Files panel. Modified 2026-11-17; see NOTICE. Not an official Herdr release.
 
-## Night Desk layout
+## Install Night Desk and Files on Windows
 
-The [Night Desk guide](NIGHT-DESK.md) shows how to install the complete Herdr layout and this Files module together using `install-night-desk.ps1`. For the Files-only installation, use `install-windows.ps1` below.
+1. Install Herdr Desktop 0.1.18 or later and open it once under your usual Windows account.
+2. [Download the ZIP](https://github.com/puppyjih/herdr-file-transfer-sftp-windows/archive/refs/heads/main.zip) and extract **the entire folder**.
+3. Double-click **`install.cmd`**. If the layout does not switch automatically, choose **Settings → Look → night-desk**.
+
+The CMD installer uses Windows Robocopy. It needs no administrator privileges or PowerShell script execution. It installs or updates all eight modules under %USERPROFILE%\.config\herdr-app (or HERDR_APP_HOME), backs up existing modules under data/night-desk-installer, and keeps existing Night Desk layout and theme files, key bindings and shell profiles. To update, run the same installer from a freshly extracted ZIP.
+
+~~~bat
+install.cmd --no-activate
+install.cmd --files-only
+~~~
+
+These are optional alternatives. The first installs without switching layouts. The second updates only an existing Files module. For runtime requirements, backup paths and opt-in session recovery, see the [Night Desk guide in Korean](NIGHT-DESK.md).
 
 ## What it adds
 
-- Explorer-style folder navigation: click a folder to enter it, with Back / Up / Terminal folder / Refresh at the top.
+- Open **탐색기** in a new tab pinned to the current folder and machine. Use the breadcrumbs, history, per-machine favorites, details or large icons. The local folder button opens the system file manager.
+- Select once and double-click to enter a folder. Single-click navigation can be restored in Settings. Click a path segment to navigate, or click the last segment to edit the path.
+- Upload from the system picker, clipboard or drag and drop. ZIP files stay compressed. Select a ZIP or open its preview to extract it explicitly.
+- ZIP runs on the selected host using Windows PowerShell / .NET or Python 3.8+ on Linux and macOS. Extraction creates a new folder and leaves existing files intact. Limits are 16 GiB uncompressed and 50,000 entries, with 200 entries in the preview. No encrypted ZIP, symbolic links, or special files.
+- Lists show up to 5,000 items, 160 per page. On Linux, pasting external files uses wl-paste or xclip. The local file manager uses xdg-open.
 - Paste an absolute path into the address bar and press Enter. Use the filter below it for partial names or patterns like **\*.png**.
 - Name, size, and modification-date headers toggle ascending/descending sorting; folders stay first. The sort preference persists.
 - Ctrl-click to pick items or Shift-click to select a range. Use the download button or right-click the selection.
+- Right-click files for Cut, Copy and Move to. Paste into a folder by right-clicking it, or into the current directory by right-clicking a file or empty space. Ctrl+X, Ctrl+C and Ctrl+V work in the Files panel.
+- Drag files onto a folder to move them on the same machine. Drag between local and remote folders in Split to copy.
 - The **`>_` icon** next to download Settings opens a new terminal in the browsed folder on the same machine.
-- On Windows, **Split** shows a local folder on the left and the Files folder on the right. Select items and use **Upload →** or **← Download**.
-- **↓ Settings** remembers a local download folder per machine or Git project. The selected left folder takes priority in Split view.
+- **분할** shows a local folder on the left and the Files folder on the right. Select items and use **Upload →** or **← Download**.
+- Downloads prompt for a local destination once per selection. Switch **설정 → 내려받을 위치 → 지정 폴더** to use saved destinations. Explicit Split arrows and drops use the chosen destination directly. Downloads stamp received copies with the local receipt time.
 - Modification dates from Windows and remote POSIX hosts are displayed in the local computer's timezone. Unknown dates sort last.
-- Terminal folder tracking defaults to ON. Entering a folder, going Up or Back turns it OFF and pins both the folder and its machine, even when another terminal is selected. Click Terminal folder OFF to turn tracking ON and jump to the current terminal location. Clicking ON explicitly also allows pinning the current location. Browsing never changes the terminal directory.
+- Terminal folder tracking defaults to ON. Entering a folder, going Up or Back turns it OFF and pins both the folder and its machine, even when another terminal is selected. Click the terminal link button to resume following or pin the current location. Browsing never changes the terminal directory.
 - In a local Herdr terminal, `ssh user@host` and `ssh alias` also follow the connected POSIX server. Files starts at the remote home and follows prompts such as `user@host:~/project$` after `cd`. With a custom prompt that omits the path, Files keeps the last folder it could identify. `exit` returns the panel to the local shell while tracking is on.
-
-- Right-click file/folder → download to the Windows Downloads known folder.
 - Copy files/folders in Explorer, then Ctrl+V or Paste into this folder in Files.
 - Drag files/folders onto a row to upload/copy into that folder.
 - New file, new folder, rename, copy path, Show in Explorer, local Recycle Bin.
-- Background transfers; existing names get `name (1).ext` instead of replacement.
-- Read-only text/Markdown and standard image previews.
+- Transfers are grouped by selection with file-level status, saved names and retries. Name conflicts prompt to keep both, skip or replace a regular file. An optional checkbox applies a choice to the remaining compatible conflicts in that batch.
+- Click once to select a file. Space toggles read-only image, ZIP, text or Markdown previews in Files, including Split. Enter and double-click also open files. Esc, Back or Up closes the preview first.
 - Local Windows files; remote Linux/macOS and remote Windows paths in machines connected to Herdr.
 
-## Install on Windows
+## Optional Files-only installation for Pixel HQ
 
-Requires the Herdr desktop app, Windows PowerShell 5.1 and Windows OpenSSH `scp.exe`.
+Windows file operations use Windows PowerShell 5.1 at runtime. Remote transfers also require Windows OpenSSH. The following PowerShell installer is for users who want to keep the Pixel HQ layout.
 Start Herdr with Pixel HQ selected, open PowerShell in this repository, and run:
 
 ```powershell
@@ -61,16 +76,11 @@ Use a normal `~/.ssh/config` Host alias for custom ports, keys and IPv6 hosts.
 
 PowerShell helpers use JSON requests (passed through UTF-16LE EncodedCommand), literal
 paths and .NET operations. No shell interpolation of file names, no execution-policy
-change. A new temporary folder holds transfers until publication. File and directory
-moves refuse existing names. Source links/junctions are refused for local recursive copy.
+change. A new temporary folder holds transfers until publication. Only an explicit file replacement may overwrite an existing file. A change to the target metadata after confirmation stops replacement. Directories are never merged or overwritten. Source links/junctions are refused for local recursive copy.
 Failed jobs report errors; multiple selected items are not an all-or-nothing transaction:
 items already published before a later failure remain at the destination.
 
-On Windows, **Queue** runs one item at a time. It shows measured bytes, a percentage and an
-estimated time when the total is known. Large folder trees or unavailable metadata can limit
-those estimates. Cancel stops a queued or running transfer before publication, and Retry starts
-it again from the beginning. Active transfers are not restored into the UI after an app restart.
-Remote permanent deletion still requires the original confirmation dialog. Local deletion
+The transfer panel processes items sequentially. It keeps active and recent batches in the open Files view, with per-item completion, errors, retries and measured byte counts when available. Before starting a batch it checks the destination for name conflicts. Pending items can be cancelled, and Windows workers support in-flight cancellation before publication. Retrying checks the destination again. Keep the view open until your transfers finish. Remote permanent deletion still requires the original confirmation dialog. Local deletion
 uses the Windows Recycle Bin; cancelling Windows' operation must leave the file in place.
 HEIC/AVIF need a codec and are not promised by this port; common PNG/JPEG/GIF/BMP/SVG and
 Windows-supported TIFF/ICO are the intended preview formats. macOS paths remain in the

@@ -65,9 +65,42 @@ def main():
             call("status-clean", appHome=str(app), status=str(status))
             return result
 
+        # Received copies use completion time. The source keeps its original time.
+        import os
+        old_time = 1577836800
+        os.utime(file, (old_time, old_time))
+        earliest = time.time() - 2
         for _ in range(2):
             transfer("download", source=str(file), remote=False, name=file.name, destination=str(destination))
         assert (destination / name).read_bytes() == file.read_bytes()
+        assert (destination / name).stat().st_mtime >= earliest
+        assert file.stat().st_mtime == old_time
+        os.utime(nested/"normal.txt", (old_time, old_time))
+        transfer("download", source=str(nested), remote=False, name="received", destination=str(destination))
+        assert (destination/"received"/"normal.txt").stat().st_mtime >= earliest
+        assert (nested/"normal.txt").stat().st_mtime == old_time
+        # Only a file matching the approved destination snapshot may be replaced.
+        original = destination / "replace-test.txt"
+        original.write_bytes(b"old")
+        def signature(path):
+            stat = path.stat()
+            return (f"{stat.st_size}:{stat.st_mtime_ns//100 + 621355968000000000}:"
+                    f"{getattr(stat, 'st_birthtime_ns', stat.st_ctime_ns)//100 + 621355968000000000}")
+        sig = signature(original)
+        transfer("download", source=str(file), remote=False, name=original.name,
+                 destination=str(destination), policy="replace", expected=sig)
+        assert original.read_bytes() == file.read_bytes() and original.stat().st_mtime >= earliest
+        source_file = source/original.name
+        source_file.write_text("new")
+        try:
+            call("move-entry", path=str(source_file), destination=str(destination), policy="replace", expected=sig)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("stale destination snapshot accepted")
+        assert source_file.exists() and original.read_bytes() == file.read_bytes()
+        call("move-entry", path=str(source_file), destination=str(destination), policy="replace", expected=signature(original))
+        assert original.read_text()=="new" and not source_file.exists()
         assert (destination / name.replace(".txt", " (1).txt")).exists()
         transfer("upload-local", sources=[str(file), str(nested)], destination=str(destination))
         assert (destination / "nested/.hidden").read_text() == "hidden"
@@ -105,6 +138,35 @@ def main():
                 pass
             else:
                 raise AssertionError("invalid path accepted")
+        move_target=destination / "moves"
+        move_target.mkdir()
+
+        def check_move(invoke, filename):
+            item=source / filename
+            item.write_text("source survives a collision")
+            collision=move_target / filename
+            collision.write_text("existing destination")
+            try:
+                invoke("move-entry", path=str(item), destination=str(move_target))
+            except RuntimeError:
+                assert item.read_text() == "source survives a collision"
+                assert collision.read_text() == "existing destination"
+            else:
+                raise AssertionError("move replaced an existing item")
+            collision.unlink()
+            assert invoke("move-entry", path=str(item), destination=str(move_target)) is True
+            assert not item.exists()
+            assert collision.read_text() == "source survives a collision"
+
+        check_move(call, "move ' [local].txt")
+        assert call("move-entry", path=str(file), destination=str(source)) is False
+        (nested / "child destination").mkdir()
+        try:
+            call("move-entry", path=str(nested), destination=str(nested / "child destination"))
+        except RuntimeError:
+            assert (nested / "normal.txt").read_text() == "normal"
+        else:
+            raise AssertionError("moving a folder into itself was accepted")
         # Exercise the compact remote-host script in the same EncodedCommand form.
         remote_script = HELPER.with_name("windows-remote.ps1").read_text(encoding="utf-8")
         import base64
@@ -123,6 +185,13 @@ def main():
         remote_stage = remote_call("stage-create", path=str(destination))
         (Path(remote_stage) / "from remote.txt").write_text("remote")
         assert remote_call("stage-place", path=remote_stage, destination=str(destination)) == ["from remote.txt"]
+        check_move(remote_call, "move ' [remote].txt")
+        assert remote_call("copy-entry", path=str(file), destination=str(move_target)) == name
+        assert remote_call("copy-entry", path=str(file), destination=str(move_target)) == name.replace(".txt", " (1).txt")
+        assert (move_target / name).read_bytes() == file.read_bytes()
+        assert remote_call("copy-entry", path=str(nested), destination=str(move_target)) == "nested"
+        assert (move_target / "nested/.hidden").read_text() == "hidden"
+        assert not list(move_target.glob(".herdr-*"))
         remote_rows = remote_call("list", path=str(destination))
         assert next(row["size"] for row in remote_rows if row["name"] == "from remote.txt") == 6
         assert remote_call("tree-bytes", path=str(destination)) > 6

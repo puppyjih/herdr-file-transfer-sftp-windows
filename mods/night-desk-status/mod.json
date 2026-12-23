@@ -1,4 +1,9 @@
 {
   "place": "none",
-  "title": "Night Desk status"
+  "title": "Night Desk status",
+  "palette": [
+    { "title": "Night Desk 검색", "command": "night-desk-status.search", "words": "search codex history projects" },
+    { "title": "Night Desk 복구", "command": "night-desk-status.recover", "words": "resume recovery sessions" },
+    { "title": "Night Desk 장비", "command": "night-desk-status.machines", "words": "remote cpu ram disk" }
+  ]
 }
