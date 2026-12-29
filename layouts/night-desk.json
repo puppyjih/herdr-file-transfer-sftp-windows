@@ -1,5 +1,6 @@
 {
   "id": "root",
+  "terminal_menu": "night-desk-menu",
   "type": "row",
   "children": [
     {

@@ -7,7 +7,7 @@ Windows용 Herdr 데스크톱 레이아웃입니다. Night Desk의 레이아웃,
 - `mods/night-desk-activity`에 동물, 책상, 서브에이전트와 Codex 잔량이 있습니다.
 - `mods/night-desk-spaces`와 `mods/night-desk-pane`이 공간 목록과 터미널 이름표를 그립니다.
 - `mods/night-desk-brand`, `mods/night-desk-status`, `mods/night-desk-switcher`가 헤더, 하단 바와 작업공간 전환을 담당합니다.
-
+- `mods/night-desk-tabs`, `mods/night-desk-menu`, `mods/night-desk-new-menu`가 탭과 우클릭 메뉴, 새 탭 메뉴를 담당합니다. `mods/night-desk-picker`에서 탭을 검색하고 작업공간을 열 수 있습니다.
 - `mods/night-desk-projects`가 Projects와 Recap 패널을 담당합니다.
 
 ## 사무실과 완료함
@@ -50,6 +50,8 @@ data/night-desk-topics.json에는 프로젝트별 주제 이름, 대화 ID, 분�
 기본 설치에는 관리자 권한, Git, PowerShell 스크립트 실행이 필요 없습니다. Windows의 Robocopy로 현재 사용자의 `%USERPROFILE%\.config\herdr-app`에 설치합니다. `HERDR_APP_HOME` 설정이 있으면 그 경로를 따릅니다.
 
 **업데이트**할 때도 최신 ZIP을 새 폴더에 풀고 같은 파일을 실행합니다. 기존 모듈은 설정 폴더 아래 `data\night-desk-installer\backup-cmd-…\mods`에 백업한 뒤 Files와 Night Desk 모듈을 갱신합니다. 모듈 코드를 직접 수정했다면 백업에서 변경분을 확인하세요. 기존 Night Desk 레이아웃과 테마 파일, 단축키, PowerShell 프로필은 보존합니다.
+
+기존 레이아웃에 새 메뉴를 사용하려면 `layouts/night-desk.json`의 최상위에 `"terminal_menu": "night-desk-menu"`를 지정하세요. 새 설치에는 기본으로 적용됩니다. 탭 검색을 **Ctrl+Shift+K**로 열려면 Herdr 설정 폴더의 `keys.json`에서 `"layout:night-desk"` 항목 안에 `"ctrl-shift-k": "mod.open:night-desk-picker"`를 지정하세요. 설치 프로그램은 단축키를 변경하지 않습니다.
 
 CMD에서 원하는 옵션으로 실행할 수도 있습니다.
 

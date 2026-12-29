@@ -17,7 +17,8 @@ $AppHome = (Resolve-Path -LiteralPath $AppHome).Path
 $package = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $mover = Join-Path $AppHome 'mods'
 $modules = @('night-desk-activity', 'night-desk-brand', 'night-desk-pane', 'night-desk-spaces',
-             'night-desk-status', 'night-desk-switcher', 'night-desk-tabs', 'night-desk-projects')
+             'night-desk-status', 'night-desk-switcher', 'night-desk-tabs', 'night-desk-projects',
+             'night-desk-menu', 'night-desk-new-menu', 'night-desk-picker')
 $filesMod = 'files-transfer-windows'
 
 foreach ($item in @('mods\night-desk-activity\office.js', 'mods\night-desk-activity\board.js')) {
@@ -42,18 +43,13 @@ function Get-ProjectLayout([string]$Installed, [string]$Template) {
     if (-not (Test-Path -LiteralPath $Installed -PathType Leaf)) { return }
     $previous = Get-Content -LiteralPath $Installed -Raw -Encoding UTF8 | ConvertFrom-Json
     $oldTabs = $previous.children.children | Where-Object { $_.id -eq 'tabs' }
-    $customMenu = $previous.terminal_menu -eq 'night-desk-menu' -and
-        (Test-Path -LiteralPath (Join-Path $mover 'night-desk-menu\main.js')) -and
-        (Test-Path -LiteralPath (Join-Path $mover 'night-desk-new-menu\main.js'))
-    if (-not $oldTabs.content.props -and -not $customMenu) { return }
+    if (-not $oldTabs.content.props -and -not $previous.terminal_menu) { return }
     $next = Get-Content -LiteralPath $Template -Raw -Encoding UTF8 | ConvertFrom-Json
     $tabs = $next.children.children | Where-Object { $_.id -eq 'tabs' }
     if ($oldTabs.content.props) {
         $tabs.content | Add-Member -NotePropertyName props -NotePropertyValue $oldTabs.content.props -Force
     }
-    if ($customMenu) {
-        $next | Add-Member -NotePropertyName terminal_menu -NotePropertyValue 'night-desk-menu' -Force
-    }
+    if ($previous.terminal_menu) { $next.terminal_menu = $previous.terminal_menu }
     return ($next | ConvertTo-Json -Depth 60)
 }
 
