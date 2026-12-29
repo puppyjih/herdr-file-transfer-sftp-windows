@@ -1,6 +1,7 @@
 # Windows port and transfer queue additions. Apache-2.0; see LICENSE and NOTICE.
 param([Parameter(Mandatory=$true)][string]$RequestJson)
 $ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $utf8=[Text.UTF8Encoding]::new($false)
 $q=$RequestJson | ConvertFrom-Json
@@ -98,7 +99,13 @@ function Publish([string]$src,[string]$dir,[string]$n) {
     $before=Get-Item -LiteralPath $to -Force
     $stamp="$($before.Length):$($before.LastWriteTimeUtc.Ticks):$($before.CreationTimeUtc.Ticks)"
     if(!$q.expected -or $stamp -cne $q.expected){throw 'Destination changed. Retry to confirm.'}
-    [IO.File]::Replace($src,$to,[System.Management.Automation.Language.NullString]::Value)
+    if($before.IsReadOnly){throw 'ND_REPLACE_19'}
+    try{[IO.File]::Replace($src,$to,[System.Management.Automation.Language.NullString]::Value)}
+    catch{
+      $err=$_.Exception.GetBaseException()
+      $code=$err.HResult -band 65535
+      throw "ND_REPLACE_$code $($err.Message)"
+    }
     return $to
   }
   $ext=if($isDir -or $n.StartsWith('.')){''}else{[IO.Path]::GetExtension($n)}

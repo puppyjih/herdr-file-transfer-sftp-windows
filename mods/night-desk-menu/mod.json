@@ -1,5 +1,6 @@
 {
   "place": "none",
+  "overlay": { "width": 260, "height": 292 },
   "cloned_from": {
     "name": "menu",
     "version": "0.1.21"

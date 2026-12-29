@@ -74,12 +74,15 @@ function label(tab, lead) {
 
 // A launcher belongs to an explicitly named, local space. Only the personal
 // layout supplies profiles. A tab title or a remote workspace cannot opt in.
-const SSH = "C:\\Windows\\System32\\OpenSSH\\ssh.exe";
+const sshProgram = () => window()?.platform === "windows" ? "C:\\Windows\\System32\\OpenSSH\\ssh.exe" : "ssh";
 function projectFor(space) {
   if (!space?.named || space.machine) return null;
   const profile = props()?.projectLaunchers?.find(p => p.space === space.name);
   if (profile) return profile;
-  const dir = path => String(path || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const dir = path => {
+    const value = String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    return /^(?:[A-Za-z]:|\/\/)/.test(value) ? value.toLowerCase() : value;
+  };
   const local = (shared("night-desk.projects") ?? []).find(p => p.name === space.name && dir(p.folder) === dir(space.folder));
   return local ? { folder: local.folder, space: local.name } : null;
 }
@@ -131,7 +134,7 @@ export default class Tabs extends View {
         const guide = await readTextFile(folder + "/AGENTS.md");
         if (!guide || ![ssh, user + "@" + host, remoteFolder].every(value => guide.includes(value)))
           throw new Error("노트북 프로젝트의 AGENTS.md와 SSH 설정이 일치하지 않습니다.");
-        const check = await exec(SSH, ["-n", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        const check = await exec(sshProgram(), ["-n", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
           "-o", "ConnectTimeout=8", ssh, "id -un && hostname && cd " + remoteFolder + " && pwd"],
           { cwd: folder, timeout: 16000 });
         if (check.code !== 0) throw new Error("SSH 연결 또는 원격 경로를 확인하세요.");
@@ -185,7 +188,7 @@ export default class Tabs extends View {
         const folder = props()?.startFolder;
         const start = machine || !folder ? {} : { folder };
         const project = projectFor(active);
-        const shell = project?.ssh ? { folder: project.folder, argv: [SSH, project.ssh] } :
+        const shell = project?.ssh ? { folder: project.folder, argv: [sshProgram(), project.ssh] } :
           project ? { folder: project.folder } : start;
         if (action === "projects" || action === "memory") {
           togglePanel(action);

@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, notify } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -36,6 +36,7 @@ function items(p, git) {
       // no pane to split, zoom or close: its pane is the block's id.
       const inTab = panes().some((pane) => pane.pane === tg.pane);
       return [
+        ...(term ? [["Copy", "terminal.copy", { terminal: term.address }]] : []),
         ...(inTab
           ? [
               ["Rename", "pane.rename", { pane: tg.pane }],
@@ -136,7 +137,8 @@ function formatShortcut(keys, mac) {
 function shortcut(name, args) {
   // `pane.split:right` binds pane.split with { direction: "right" }.
   const value = args && Object.values(args)[0];
-  const k = keys().find((b) => b.section === "global" && (b.action === name || b.action === `${name}:${value}`));
+  const section = name === "terminal.copy" ? "terminal" : "global";
+  const k = keys().find((b) => b.section === section && (b.action === name || b.action === `${name}:${value}`));
   return formatShortcut(k?.keys, window()?.platform === "macos");
 }
 
@@ -157,14 +159,31 @@ export default class Menu extends View {
   }
 
   choose(i, cx) {
-    const it = items(props(), this.git)[i];
+    const menu = props();
+    const it = items(menu, this.git)[i];
     if (!it) return;
-    closeOverlay(props()?.overlay);
+    if (it[1] === "terminal.copy") {
+      const terminal = it[2].terminal;
+      const selection = terminals().find((term) => term.address === terminal)?.selection;
+      closeOverlay(menu?.overlay);
+      if (!selection) {
+        notify({
+          title: "텍스트를 먼저 선택하세요",
+          body: "Codex 창에서는 Shift를 누른 채 드래그한 뒤 Copy를 선택하세요.",
+          level: "info",
+        });
+        return;
+      }
+      run("pane.focus", { terminal });
+      run("terminal.copy", {});
+      return;
+    }
+    closeOverlay(menu?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else if (it[1] === "space.new") run("night-desk-tabs.newSpace");
     else if (it[1] === "tab.new") {
       const target = spaces().find(s => s.id === it[2].space);
-      const folder = props()?.startFolder;
+      const folder = menu?.startFolder;
       if (target?.active && !target.machine) run("night-desk-tabs.newTab");
       else run("tab.new", target && !target.machine && folder ? { ...it[2], folder } : it[2]);
     } else if (it[1] === "pane.split" && spaces().some(s => s.active && !s.machine)) {

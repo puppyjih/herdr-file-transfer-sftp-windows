@@ -2,6 +2,7 @@
 # Sent in memory to remote Windows hosts; no server-side installation.
 param([string]$RequestJson)
 $ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $q=$RequestJson | ConvertFrom-Json
 function Json($value){ConvertTo-Json -InputObject $value -Depth 8 -Compress}
@@ -26,7 +27,29 @@ function Publish([string]$src,[string]$dir,[string]$n){
     $before=Get-Item -LiteralPath $to -Force
     $stamp="$($before.Length):$($before.LastWriteTimeUtc.Ticks):$($before.CreationTimeUtc.Ticks)"
     if(!$q.expected -or $stamp -cne $q.expected){throw 'Destination changed. Retry to confirm.'}
-    [IO.File]::Replace($src,$to,[System.Management.Automation.Language.NullString]::Value)
+    if($before.IsReadOnly){throw 'ND_REPLACE_19'}
+    try{[IO.File]::Replace($src,$to,[System.Management.Automation.Language.NullString]::Value)}
+    catch{
+      $err=$_.Exception.GetBaseException()
+      $code=$err.HResult -band 65535
+      # SCP may create an Administrators-owned file without WRITE_DAC for
+      # the desktop user. Restage only uploaded files, never a move source.
+      if($code -ne 5 -or $q.action -ne 'stage-place'){throw "ND_REPLACE_$code $($err.Message)"}
+      $copy=Join-Path ([IO.Path]::GetDirectoryName($src)) ('.nd-'+[guid]::NewGuid().ToString('N'))
+      try{
+        [IO.File]::Copy($src,$copy,$false)
+        $now=Get-Item -LiteralPath $to -Force
+        if($now.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            "$($now.Length):$($now.LastWriteTimeUtc.Ticks):$($now.CreationTimeUtc.Ticks)" -cne $q.expected){
+          throw 'Destination changed. Retry to confirm.'
+        }
+        try{[IO.File]::Replace($copy,$to,[System.Management.Automation.Language.NullString]::Value)}
+        catch{
+          $err=$_.Exception.GetBaseException()
+          throw "ND_REPLACE_$($err.HResult -band 65535) $($err.Message)"
+        }
+      }finally{if([IO.File]::Exists($copy)){[IO.File]::Delete($copy)}}
+    }
     return $n
   }
   $ext=if($isDir -or $n.StartsWith('.')){''}else{[IO.Path]::GetExtension($n)}

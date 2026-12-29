@@ -13,7 +13,7 @@ import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input } from "gpui-base";
 import { spaces, panes, focused, run, watchFolder, theme, settings, window, props, openOverlay, closeOverlay, shared, setShared, notify, hc, appHome, home, checking, pickFolder, layout } from "herdr";
 import {apple} from "./explorer.js";
-import {Transfers} from "./transfers.js";
+import {Transfers,transferMessage} from "./transfers.js";
 import {isZip} from "./archive.js";
 import ICONS from "./icons.js";
 import {browserPath,parentPath,joinPath,folderAddress,sortedEntries,modifiedLabel,matchesName,selectRows,sameMachine,fileOperationAllowed,recordPath} from "./browser.js";
@@ -196,21 +196,25 @@ const MENU = target => {
   const upload = [["upload","파일 올리기…","ui/upload.svg"],["upload-folder","폴더 올리기…","ui/folder.svg"]];
   const path = ["copy-path","경로 복사","copy.svg"];
   if(target.root)return [...paste,...create,null,...upload,null,path,...(target.on?[]:[["browse","시스템 파일 관리자에서 열기","finder.svg"]])];
-  const zip=!many&&!target.dir&&isZip(target.name);
+  const folder=target.dir&&!many;
+  const zip=!many&&!folder&&isZip(target.name);
+  // Keep the common actions in the same order. Never act on just the row
+  // under the pointer when the menu belongs to an entire selection.
   return [
-    ...(!many?[["open",target.dir?"열기":"미리보기","ui/explore.svg"]]:[]),
+    ["open",many?"열기 · 한 항목만":folder?"열기":"미리보기","ui/explore.svg",many],
     ["cut-files","잘라내기","ui/cut.svg"],["copy-files","복사","copy.svg"],
     ...paste,["move-to","다른 폴더로 이동…","ui/move.svg"],null,
-    ["download",target.askDestination?"내려받기…":many?"선택 항목 내려받기 ("+target.items.length+")":"내려받기","download.svg"],
+    ["download",target.askDestination?"내려받기…":"내려받기","download.svg"],
     ...(!target.askDestination?[["download-as","저장할 폴더 선택…","ui/folder.svg"]]:[]),
     ...(zip?[["unzip","새 폴더에 압축 풀기","ui/extract.svg"]]:[]),
-    ["zip","ZIP으로 압축…","ui/zip.svg"],
-    ...(!many?[null,path,...(target.on?[]:[["reveal","시스템 파일 관리자에서 보기","finder.svg"]]),
-      ...(target.dir?[["upload","이 폴더에 올리기…","ui/upload.svg"],["new-folder","하위 폴더 만들기","folder-plus.svg"]]:[]),
-      ["rename","이름 바꾸기","pen.svg"],null,
-      target.on?["delete","영구 삭제…","trash.svg"]:["trash","휴지통으로 이동","trash.svg"]]:[])
+    ["zip","ZIP으로 압축…","ui/zip.svg"],null,
+    path,...(target.on?[]:[["reveal",many?"상위 폴더에서 보기":"시스템 파일 관리자에서 보기","finder.svg"]]),
+    ...(folder?[["upload","이 폴더에 올리기…","ui/upload.svg"],["new-folder","하위 폴더 만들기","folder-plus.svg"]]:[]),
+    ["rename",many?"이름 바꾸기 · 한 항목만":"이름 바꾸기","pen.svg",many],null,
+    target.on?["delete","영구 삭제…","trash.svg"]:["trash",many?"휴지통으로 이동…":"휴지통으로 이동","trash.svg"]
   ];
 };
+const menuPaths=target=>target.root?[target.path]:target.items.map(item=>joinPath(target.rootPath,item.name));
 // A name typed for a new entry or a rename: one path component.
 const validName = (n) => n !== "" && n !== "." && n !== ".." && !/[\/\\\u0000-\u001f]/.test(n);
 // Run on the entry's machine. Each refuses to replace what is there (exit 17).
@@ -334,7 +338,7 @@ export default class Files extends Transfers {
     }
     if (props()?.downloadSettings||props()?.places||props()?.sortPicker) return;
     if (props()?.ask) return this.initAsk(cx);
-    if (props()?.menu || props()?.confirm) { this.at = 0; this.handle = cx.focus_handle(); this.handle.focus(); return; }
+    if (props()?.menu || props()?.confirm) { this.menuAction = null; this.handle = cx.focus_handle(); this.handle.focus(); return; }
     // Which panel a menu choice is for: the one that opened the menu.
     this.me = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     this.initTransfers();
@@ -347,7 +351,7 @@ export default class Files extends Transfers {
 
     this.originKey=key();this.followTerminalEnabled=true;this.pinnedLocation=null;this.history=[];
     this.initExplorer(cx);
-    try {const saved=JSON.parse(localStorage.getItem("browser-sort")||"{}");this.sortBy=["mtime","size"].includes(saved.by)?saved.by:"name";this.sortDirection=saved.direction===-1?-1:1;}catch{this.sortBy="name";this.sortDirection=1;}
+    try {const saved=JSON.parse(localStorage.getItem("browser-sort")||"{}");this.sortBy=["mtime","size","type"].includes(saved.by)?saved.by:"name";this.sortDirection=saved.direction===-1?-1:1;}catch{this.sortBy="name";this.sortDirection=1;}
 
     // ⌘V pastes into the selected row's folder: the panel takes the keyboard when clicked.
     this.keys = cx.focus_handle();
@@ -907,7 +911,7 @@ export default class Files extends Transfers {
     const held=shared(FILE_CLIPBOARD);
     if(held&&fileOperationAllowed(held,target.pasteFolder,target.on,held.move))target.paste=true;
     openOverlay({mod:"files-transfer-windows",kind:"popup",width:265,
-      height:menuHeight(MENU(target)),at:event.position,props:{menu:target}});
+      height:menuHeight(MENU(target))+(!target.root&&target.items.length>1?27:0),at:event.position,props:{menu:target}});
     cx.spawn(async ()=>{
       const clipboard=await this.availablePaste(target.pasteFolder,target.on);
       const current=this.fileBatch(side);
@@ -1039,8 +1043,9 @@ export default class Files extends Transfers {
     }
     if (action==="copy-path") {
       setShared(FILE_CLIPBOARD,null);
-      cx.write_to_clipboard(path);
-      notify({title:T().pathCopied,body:path,level:"info",timeout:2400});
+      const paths=menuPaths(req);
+      cx.write_to_clipboard(paths.join(windowsHost()?"\r\n":"\n"));
+      notify({title:T().pathCopied,body:paths.length>1?paths.length+"개 경로":path,level:"info",timeout:2400});
       return;
     }
     if (action === "move-to") {
@@ -1066,10 +1071,14 @@ export default class Files extends Transfers {
       this.queueDownloads(req.items??[{name,dir}],req.rootPath??parentOf(path),on,cx,ask?null:req.destination,req.scope,ask);
       return;
     }
-    if (action === "delete") {
-      openOverlay({ mod: "files-transfer-windows", kind: "dialog", width: 420, height: 176, props: { confirm: { path, name, dir, on, from: this.me } } });
+    if (action === "delete" || action === "trash") {
+      if (!req.items?.length || req.root || (action==="delete")!==!!on) return;
+      if (!on && req.items.length===1) this.removeSelection(req,cx);
+      else openOverlay({mod:"files-transfer-windows",kind:"dialog",width:466,height:201,
+        props:{confirm:{items:req.items,rootPath:req.rootPath,on,side:req.side,from:this.me}}});
       return;
     }
+    if (action==="delete-yes") { this.removeSelection(req,cx);return; }
     if (action === "new-file" || action === "new-folder" || action === "rename") {
       // New entries go into the folder clicked, or beside the file clicked.
       const folder = action === "rename" ? parentOf(path) : dir ? path : parentOf(path);
@@ -1080,18 +1089,12 @@ export default class Files extends Transfers {
     cx.spawn(async cx => {
       try {
         if (action === "reveal") {
-          if(windowsHost())await win("reveal",{path});
+          if(req.items.length>1)this.openNative(req.rootPath,cx);
+          else if(windowsHost())await win("reveal",{path});
           else if(apple())await exec("open",["-R",path]);
           else this.openNative(parentPath(path),cx);
         } else if (action === "paste") {
           await this.paste(req.pasteFolder||req.rootPath, on, cx);
-        } else if (action === "trash") {
-          if (on || path === req.rootPath || path.split("/").filter(Boolean).length < 2) throw new Error(T().tooDangerous(path));
-          const r = windowsHost()?await winResult("trash",{path,root:req.rootPath??this.root}):apple()?await exec("trash", [path]):await exec("gio",["trash",path]);
-          if (r.code !== 0) throw new Error((r.stderr || `exit ${r.code}`).trim());
-          notify({ title: T().trashed(name), body: path.replace(home(), "~"), level: "success", timeout: 4000 });
-          if (this.file && joinPath(this.root,this.file).startsWith(path)) this.show(null);
-          this.refresh(cx);
         } else if (action === "create-file" || action === "create-folder") {
           const target = joinPath(req.folder,req.value);
           const r = windowsTarget(on,target)?await winResult(action==="create-file"?"new-file":"new-folder",{path:target},on):await exec("sh", ["-c", action === "create-file" ? MAKE_FILE : MAKE_FOLDER, "make", target], { on });
@@ -1110,25 +1113,50 @@ export default class Files extends Transfers {
           if (this.file && joinPath(this.root,this.file) === path) this.show(null);
           if (req.side !== "local") this.reveal(target, dir);
           this.refresh(cx);
-        } else if (action === "delete-yes") {
-          // Never the shown folder itself, the home folder or a root-level path.
-          if (path === this.root || path.split("/").filter(Boolean).length < 2) throw new Error(T().tooDangerous(path));
-          const r = windowsTarget(on,path)?await winResult("remove",{path,root:this.root},on):await exec("rm", ["-rf", "--", path], { on });
-          if (r.code !== 0) throw new Error((r.stderr || `exit ${r.code}`).trim());
-          notify({ title: T().deleted(name), body: on ? `${on}:${path}` : path, level: "success", timeout: 4000 });
-          if (this.file && joinPath(this.root,this.file).startsWith(path)) this.show(null);
-          this.refresh(cx);
         }
       } catch (e) {
-        const what = { download: T().downloadFailed(name), paste: T().uploadFailed(), "delete-yes": T().deleteFailed(name),
-          trash: T().trashFailed(name), "create-file": T().createFailed(req.value), "create-folder": T().createFailed(req.value),
+        const what = { download: T().downloadFailed(name), paste: T().uploadFailed(),
+          "create-file": T().createFailed(req.value), "create-folder": T().createFailed(req.value),
           "rename-yes": T().renameFailed(name) }[action] ?? T().failed;
         notify({ title: what, body: String(e.message ?? e), level: "error" });
       }
-      if (req.side === "local" && this.split && this.local.root && ["trash", "create-file", "create-folder", "rename-yes"].includes(action)) {
+      if (req.side === "local" && this.split && this.local.root && ["create-file", "create-folder", "rename-yes"].includes(action)) {
         await this.loadLocal(this.local.root, cx);
       }
       cx.notify();
+    });
+  }
+
+  removeSelection(req,cx) {
+    const {rootPath,on,side,items}=req;
+    const current=this.fileBatch(side);
+    const invalid=!items?.length || !rootPath || current.rootPath!==rootPath || !sameMachine(current.on,on)
+      || items.some(({name})=>!validName(name)||joinPath(rootPath,name).split("/").filter(Boolean).length<2);
+    if(invalid){
+      notify({title:"삭제할 위치를 다시 확인하세요",body:"폴더를 확인한 후 항목을 다시 선택하세요.",level:"warning"});
+      return;
+    }
+    const paths=menuPaths(req);
+    cx.spawn(async cx=>{
+      let count=0;
+      try {
+        for(const path of paths){
+          const r=windowsTarget(on,path)?await winResult(on?"remove":"trash",{path,root:rootPath},on)
+            :on?await exec("rm",["-rf","--",path],{on})
+            :apple()?await exec("trash",[path]):await exec("gio",["trash",path]);
+          if(r.code!==0)throw Error((r.stderr||"exit "+r.code).trim());
+          count++;
+          if(this.file && side!=="local" && sameMachine(this.on,on) && this.root===rootPath &&
+             (this.file===items[count-1].name || this.file.startsWith(items[count-1].name+"/"))) this.show(null);
+        }
+        notify({title:count+"개 "+(on?"영구 삭제 완료":"휴지통으로 이동 완료"),body:rootPath,level:"success",timeout:3200});
+      }catch(error){
+        notify({title:count+"/"+paths.length+"개 처리 후 중단",body:(items[count]?.name||"")+" · "+String(error.message??error),level:"error"});
+      }finally{
+        if(side==="local"&&this.split&&this.local.root===rootPath)await this.loadLocal(rootPath,cx);
+        else if(this.root===rootPath&&sameMachine(this.on,on))this.refresh(cx);
+        cx.notify();
+      }
     });
   }
 
@@ -1292,7 +1320,7 @@ export default class Files extends Transfers {
       if(Number.isFinite(job.total))job.bytes=job.total;
       job.state="done";
     }catch(e){
-      job.state="failed";job.error=String(e.message??e);
+      job.state="failed";job.error=transferMessage(e);
     }finally{
       if(job.tmp)await this.cleanRemoteStage(job.tmp,dir,destOn,job.remoteWin);
       if(job.windows)await win("status-clean",{status:job.status}).catch(()=>{});
@@ -1380,6 +1408,8 @@ export default class Files extends Transfers {
     const model=props().menu,ready=shared(PASTE_STATE);
     const target={...model,paste:ready?.ticket===model.ticket?ready.enabled:model.paste,unavailable:ready?.ticket===model.ticket&&ready.unavailable};
     const list=MENU(target),items=list.filter(it=>it&&!it[3]);
+    // Clipboard availability can change while the popup is open.
+    const selected=Math.max(0,items.findIndex(it=>it[0]===this.menuAction));
     const choose = it => {
       if(!it||it[3])return;
       setShared(REQUEST, { id: `${Date.now()}-${Math.random()}`, action: it[0], ...target });
@@ -1387,13 +1417,15 @@ export default class Files extends Transfers {
     };
     return v_flex().id("files-menu").track_focus(this.handle).w_full().p(5).bg(t.popover).text_size(12.8)
       .on_key_down((e, cx) => {
-        if (e.key === "down") this.at = (this.at + 1) % items.length;
-        else if (e.key === "up") this.at = (this.at + items.length - 1) % items.length;
-        else if (e.key === "enter") choose(items[this.at]);
+        if (e.key === "down") this.menuAction=items[(selected+1)%items.length][0];
+        else if (e.key === "up") this.menuAction=items[(selected+items.length-1)%items.length][0];
+        else if (e.key === "enter") choose(items[selected]);
         else if (e.key === "escape") closeOverlay(props().overlay);
         else return;
         cx.notify();
       })
+      .when(!target.root&&target.items.length>1,v=>v.child(h_flex().h(27).items_center().px(8)
+        .child(div().text_size(12).font_semibold().text_color(t.accent).child(target.items.length+"개 선택"))))
       .children(list.map((it, n) => {
         if (!it) return div().mx(7).my(4).h(1).bg(t.border);
         const i=items.indexOf(it),danger=it[0]==="delete";
@@ -1401,8 +1433,8 @@ export default class Files extends Transfers {
           .child(svg(DIR+"/"+it[2]).size(14).text_color(t.muted))
           .child(div().text_color(t.muted).child(it[1]));
         return h_flex().id(`fm-${n}`).h(MENU_ROW).px(8).gap(9).rounded(7).items_center().cursor_pointer()
-          .when(i === this.at, el => el.bg(t.hover)).hover(s => s.bg(t.hover))
-          .on_hover((on, cx) => { if (on && this.at !== i) { this.at = i; cx.notify(); } })
+          .when(i === selected, el => el.bg(t.hover)).hover(s => s.bg(t.hover))
+          .on_hover((on, cx) => { if (on && this.menuAction !== it[0]) { this.menuAction = it[0]; cx.notify(); } })
           .on_click(() => choose(it))
           .child(svg(`${DIR}/${it[2]}`).size(14).flex_none().text_color(danger ? t.ansi1 : t.muted))
           .child(div().flex_1().min_w(0).truncate().text_color(danger ? t.ansi1 : t.foreground).child(it[1]));
@@ -1463,7 +1495,10 @@ export default class Files extends Transfers {
 
   // "Delete …?" with the path and the machine; Enter deletes, Esc cancels.
   confirm(t) {
-    const c = props().confirm;
+    const c = props().confirm, count=c.items.length;
+    const names=c.items.map(item=>item.name);
+    const summary=count>3?names.slice(0,3).join(", ")+" 외 "+(count-3)+"개":names.join(", ");
+    const label=c.on?"영구 삭제":"휴지통으로 이동";
     const yes = () => {
       setShared(REQUEST, { id: `${Date.now()}-${Math.random()}`, action: "delete-yes", ...c });
       closeOverlay(props().overlay);
@@ -1477,12 +1512,13 @@ export default class Files extends Transfers {
         else return;
         cx.stop_propagation();
       })
-      .child(div().font_semibold().text_size(14).text_color(t.foreground).truncate().child(T().askDelete(c.dir, c.name)))
-      .child(div().text_size(12).text_color(t.muted).truncate().child(c.on ? `${c.on}:${c.path}` : c.path))
-      .child(div().text_size(12).text_color(t.dim).child(`${c.on ? `${T().remoteDelete} ` : ""}${T().deleteDetail(c.dir)}`))
+      .child(div().font_semibold().text_size(14).text_color(t.foreground).child("선택한 항목 "+count+"개를 "+label+"할까요?"))
+      .child(div().text_size(12).text_color(t.muted).truncate().child((c.on?machineLabel(c.on)+" · ":"")+c.rootPath))
+      .child(div().text_size(13).text_color(t.foreground).truncate().tooltip(names.slice(0,20).join("\n")).child(summary))
+      .child(div().text_size(12).text_color(c.on?t.ansi1:t.dim).child(c.on?"원격 장비에서 삭제하며 되돌릴 수 없습니다.":"선택한 폴더 안의 파일도 함께 이동합니다."))
       .child(h_flex().flex_1().items_end().justify_end().gap(8)
         .child(button("no", T().cancel, t.popover, t.foreground, t.input, () => closeOverlay(props().overlay)))
-        .child(button("yes", T().confirmDelete, t.ansi1, t.background, t.ansi1, yes)));
+        .child(button("yes", label, t.ansi1, t.background, t.ansi1, yes)));
   }
 
   select(path, dir) {

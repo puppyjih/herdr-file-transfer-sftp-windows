@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { Handoff } from "./handoff.js";
 import { archiveScope, openArchive, RecapOverview, RecapHistory } from "./auto-recap.js";
 import { h_flex, v_flex, InputState, Input, TextView } from "gpui-base";
-import { theme, props, run, layout, spaces, focused, shared, setShared, pickFolder, checking,
+import { theme, props, run, layout, window, spaces, focused, shared, setShared, pickFolder, checking,
   appHome, readTextFile, writeTextFile, notify } from "herdr";
 import { key, findBlock, catalog, matchSpace, activeProject, documents, appendNote, groupsFor, groupMatches, historyEntries, entries, sourceChanged, extract } from "./model.js";
 
@@ -76,7 +76,7 @@ function openProject(p, codex) {
     if (codex) run("tab.new", { space: existing.id, folder: p.folder, argv: ["codex", "--no-daemon"] });
   } else {
     const launch = codex ? { argv: ["codex", "--no-daemon"] } :
-      p.ssh ? { argv: ["C:\\Windows\\System32\\OpenSSH\\ssh.exe", p.ssh] } : {};
+      p.ssh ? { argv: [window()?.platform === "windows" ? "C:\\Windows\\System32\\OpenSSH\\ssh.exe" : "ssh", p.ssh] } : {};
     run("space.new", { machine: "", name: p.name, folder: p.folder, ...launch });
   }
   setShared(PREVIEW, null);

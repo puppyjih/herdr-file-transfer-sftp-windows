@@ -185,6 +185,33 @@ def main():
         remote_stage = remote_call("stage-create", path=str(destination))
         (Path(remote_stage) / "from remote.txt").write_text("remote")
         assert remote_call("stage-place", path=remote_stage, destination=str(destination)) == ["from remote.txt"]
+        # A remote upload must still have the confirmed destination when it
+        # retries with a desktop-owned staging file after a Windows ACL error.
+        target = destination / "from remote.txt"
+        stage = Path(remote_call("stage-create", path=str(destination)))
+        incoming = stage / target.name
+        incoming.write_bytes(b"updated")
+        confirmed = signature(target)
+        target.write_bytes(b"changed after confirmation")
+        try:
+            remote_call("stage-place", path=str(stage), destination=str(destination),
+                        policy="replace", expected=confirmed)
+        except RuntimeError as error:
+            assert "Destination changed" in str(error)
+        else:
+            raise AssertionError("remote stage accepted a stale snapshot")
+        assert target.read_bytes() == b"changed after confirmation" and incoming.is_file()
+        # Simulate SCP ownership without changing ACLs or requiring an administrator.
+        helper_before = remote_script
+        first = "[IO.File]::Replace($src,$to,[System.Management.Automation.Language.NullString]::Value)"
+        assert remote_script.count(first) == 1
+        remote_script = remote_script.replace(first, "throw [UnauthorizedAccessException]::new()")
+        try:
+            assert remote_call("stage-place", path=str(stage), destination=str(destination),
+                               policy="replace", expected=signature(target)) == [target.name]
+        finally:
+            remote_script = helper_before
+        assert target.read_bytes() == b"updated" and not stage.exists()
         check_move(remote_call, "move ' [remote].txt")
         assert remote_call("copy-entry", path=str(file), destination=str(move_target)) == name
         assert remote_call("copy-entry", path=str(file), destination=str(move_target)) == name.replace(".txt", " (1).txt")
@@ -193,7 +220,7 @@ def main():
         assert (move_target / "nested/.hidden").read_text() == "hidden"
         assert not list(move_target.glob(".herdr-*"))
         remote_rows = remote_call("list", path=str(destination))
-        assert next(row["size"] for row in remote_rows if row["name"] == "from remote.txt") == 6
+        assert next(row["size"] for row in remote_rows if row["name"] == "from remote.txt") == 7
         assert remote_call("tree-bytes", path=str(destination)) > 6
         print("PASS: Unicode, brackets, quotes, create/rename, overwrite rejection, detached transfers, duplicate names, dotfiles, remote-Windows finalization, staging boundaries")
 

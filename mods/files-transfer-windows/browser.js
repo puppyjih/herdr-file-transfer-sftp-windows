@@ -43,8 +43,8 @@ export function folderAddress(text, windows) {
 export function sortedEntries(entries, field="name", direction=1) {
   const name=(a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:"base"});
   return [...entries].sort((a,b)=>{
-    const kind=Number(b.dir)-Number(a.dir);
-    if(kind)return kind;
+    const folderOrder=Number(b.dir)-Number(a.dir);
+    if(folderOrder)return folderOrder;
     if (field === "type") return kind(a).localeCompare(kind(b))*direction || name(a,b);
     if(field==="mtime" || field==="size"){
       const validA=Number.isFinite(a[field]),validB=Number.isFinite(b[field]);

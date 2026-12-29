@@ -3,7 +3,7 @@
 import {div,svg} from "gpui-kit";
 import {v_flex,h_flex} from "gpui-base";
 import {checking,closeOverlay,notify,openOverlay,pickFolder,props,setShared,window} from "herdr";
-import {win,encodedCommand,psQuote,isWindowsPath,jobPath} from "./windows.js";
+import {win,windowsMessage,encodedCommand,psQuote,isWindowsPath,jobPath} from "./windows.js";
 import {exec,machineLabel} from "./ssh.js";
 import {browserPath,joinPath} from "./browser.js";
 import {Explorer,apple} from "./explorer.js";
@@ -21,7 +21,7 @@ const labels={checking:"확인 중",conflict:"이름 중복",queued:"대기",sta
   cancelling:"취소 중",cancelled:"취소",skipped:"건너뜀",done:"완료",failed:"실패"};
 const machine=on=>machineLabel(on)||"내 컴퓨터";
 const live=j=>["starting","running","finalizing","cancelling"].includes(j.state);
-const message=err=>String(err?.message??err).replace(/<[^>]*>|_x000D__x000A_|#< CLIXML/g," ").trim().slice(0,550);
+export const transferMessage=err=>windowsMessage(err).slice(0,550);
 const clock=ms=>{const d=new Date(ms);return [d.getHours(),d.getMinutes(),d.getSeconds()].map(x=>String(x).padStart(2,"0")).join(":");};
 const normalized=(path,fold)=>fold?browserPath(path).normalize("NFC").toLowerCase():browserPath(path);
 const regular=info=>info?.kind==="file";
@@ -34,7 +34,12 @@ $rows=foreach($p in $data.paths){
   if(!$item){@{kind='absent'};continue}
   if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){@{kind='link'};continue}
   if($item.PSIsContainer){@{kind='dir'};continue}
-  @{kind='file';bytes=$item.Length;stamp="$($item.Length):$($item.LastWriteTimeUtc.Ticks):$($item.CreationTimeUtc.Ticks)"}
+  $running=$null
+  if($data.destination -and $item.Extension -ieq '.exe'){
+    $running=Get-Process -Name ([WildcardPattern]::Escape($item.BaseName)) -ErrorAction SilentlyContinue |
+      Where-Object {$_.Path -eq $item.FullName} | Select-Object -First 1 -ExpandProperty Id
+  }
+  @{kind='file';running=$running;readOnly=$item.IsReadOnly;bytes=$item.Length;stamp="$($item.Length):$($item.LastWriteTimeUtc.Ticks):$($item.CreationTimeUtc.Ticks)"}
 }
 ConvertTo-Json -Compress -InputObject @($rows)`;
 const SH_INFO=`for p do
@@ -46,7 +51,7 @@ const SH_INFO=`for p do
  else echo absent; fi
 done`;
 
-async function probe(paths,on){
+async function probe(paths,on,destination=false){
   if(!paths.length)return [];
   const winTarget=isWin(on,paths[0]);
   const result=[];
@@ -59,7 +64,7 @@ async function probe(paths,on){
     const opts={on,timeout:30000};
     const r=winTarget?
       await exec("powershell.exe",["-NoProfile","-NonInteractive","-EncodedCommand",
-        encodedCommand("& {"+PS_INFO+"\n} "+psQuote(JSON.stringify({paths:chunk})))],opts):
+        encodedCommand("& {"+PS_INFO+"\n} "+psQuote(JSON.stringify({paths:chunk,destination})))],opts):
       await exec("sh",["-c",SH_INFO,"files-stat",...chunk],opts);
     if(r.code!==0)throw Error(r.stderr||"저장 위치를 확인할 수 없습니다.");
     const rows=winTarget?JSON.parse(r.stdout):r.stdout.trim().split(/\r?\n/).map(line=>{
@@ -81,11 +86,13 @@ export function planConflicts(jobs,targets,fold){
     if(!duplicate&&found.kind==="absent")continue;
     const same=(job.kind!=="download"||!job.on)&&(job.kind!=="upload"||!job.on)
       &&normalized(job.source||job.path,fold)===normalized(joinPath(destination(job),job.name),fold);
-    const canReplace=!!found.stamp&&regular(found)&&job.isDirectory===false&&!same&&!duplicate;
+    const canReplace=!found.readOnly&&!!found.stamp&&regular(found)&&job.isDirectory===false&&!same&&!duplicate;
     const reason=duplicate?"같은 이름이 이번 전송에 두 번 포함돼 있습니다.":same?"원본과 대상이 같은 파일입니다.":
-      !canReplace?"폴더, 링크 또는 종류가 다른 항목은 덮어쓸 수 없습니다.":"덮어쓰면 기존 파일의 내용이 바뀝니다.";
+      found.readOnly?"대상 파일이 읽기 전용입니다. 다른 이름으로 저장할 수 있습니다.":
+      !canReplace?"폴더, 링크 또는 종류가 다른 항목은 덮어쓸 수 없습니다.":
+      found.running?"대상 PC에서 실행 중 (PID "+found.running+"). 저장해도 재시작 전까지 이전 버전이 실행됩니다.":"덮어쓰면 기존 파일의 내용이 바뀝니다.";
     conflicts.push({index,name:job.name,canReplace,reason,existing:found.bytes,incoming:job.total});
-    if(canReplace)job.expected=found.stamp;
+    if(canReplace){job.expected=found.stamp;job.runningPid=found.running;}
   }
   return conflicts;
 }
@@ -146,7 +153,7 @@ export class Transfers extends Explorer {
 
   askConflict(group){
     if(!group?.conflicts?.length||!group.items.some(j=>j.state==="conflict"))return;
-    openOverlay({mod,kind:"dialog",width:512,height:298,
+    openOverlay({mod,kind:"dialog",width:512,height:318,
       props:{collision:{from:this.me,batchId:group.id,target:group.target,entries:group.conflicts}}});
   }
 
@@ -182,7 +189,7 @@ export class Transfers extends Explorer {
       try{
         const on=receiver(first),folder=destination(first);
         const [targets,sources]=await Promise.all([
-          probe(specs.map(j=>joinPath(folder,j.name)),on),
+          probe(specs.map(j=>joinPath(folder,j.name)),on,true),
           first.kind==="upload"?probe(specs.map(j=>j.source),null):null
         ]);
         if(!group.items.some(j=>j.state==="checking"))return;
@@ -197,7 +204,7 @@ export class Transfers extends Explorer {
           this.askConflict(group);
         }else for(const j of group.items)j.state="queued";
       }catch(e){
-        for(const job of group.items)if(job.state==="checking"){job.state="failed";job.error=message(e);}
+        for(const job of group.items)if(job.state==="checking"){job.state="failed";job.error=transferMessage(e);}
       }
       this.changed(group,cx);this.poll(cx);
     });
@@ -235,7 +242,7 @@ export class Transfers extends Explorer {
       j.state="cancelling";
       cx.spawn(async cx=>{
         try{await win("cancel",{status:j.status});}
-        catch(e){if(j.state==="cancelling")j.state="running";notify({title:"전송 취소 실패",body:message(e),level:"error"});}
+        catch(e){if(j.state==="cancelling")j.state="running";notify({title:"전송 취소 실패",body:transferMessage(e),level:"error"});}
         cx.notify();
       });
     }
@@ -252,7 +259,7 @@ export class Transfers extends Explorer {
           try{await this.pollJob(active);active.statusFailures=0;}
           catch(error){
             if(++active.statusFailures>=3){
-              active.error="전송 상태 확인 실패 · "+message(error);
+              active.error="전송 상태 확인 실패 · "+transferMessage(error);
               active.state="failed";
             }
           }
@@ -268,7 +275,7 @@ export class Transfers extends Explorer {
           }else{
             await this.startJob(job);job.state="running";
           }
-        }catch(e){job.state="failed";job.error=message(e);}
+        }catch(e){job.state="failed";job.error=transferMessage(e);}
         this.changed(this.batches.find(g=>g.id===job.batchId),cx);
       }finally{this.polling=false;cx.notify();}
     });
@@ -327,6 +334,8 @@ export class Transfers extends Explorer {
         .when(j.state==="queued"||j.state==="running"&&j.windows,r=>r.child(this.navButton("cancel-"+j.status,"×","이 파일만 취소",true,(_e,cx)=>this.cancelJob(j,cx),t)))
         .when(["failed","skipped","cancelled"].includes(j.state),r=>r.child(this.navButton("retry-"+j.status,"재시도","대상을 다시 확인하고 재시도",true,(_e,cx)=>this.retryJob(j,cx),t))));
       if(j.error)box.child(text(j.error,t).text_color(t.ansi1));
+      else if(j.runningPid&&j.policy==="replace"&&j.state==="done")
+        box.child(text("대상 앱을 다시 시작하면 새 파일이 적용됩니다.",t).text_color(t.ansi3));
     }
     return box;
   }

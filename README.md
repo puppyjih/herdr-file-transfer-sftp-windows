@@ -1,6 +1,6 @@
 # herdr-file-transfer-sftp-windows
 
-Windows file-transfer mod for Herdr. Uses OpenSSH scp (SFTP by default with modern OpenSSH).
+Night Desk layout and Files for Herdr Desktop. Remote transfers use OpenSSH scp (SFTP by default with modern OpenSSH).
 
 Windows adaptation of [Files Transfer by vladimiryakimenko](https://github.com/vladimiryakimenko/herdr-files-transfer), based on File Icons and Herdr's built-in Files panel. Modified 2026-11-17; see NOTICE. Not an official Herdr release.
 
@@ -10,7 +10,7 @@ Windows adaptation of [Files Transfer by vladimiryakimenko](https://github.com/v
 2. [Download the ZIP](https://github.com/puppyjih/herdr-file-transfer-sftp-windows/archive/refs/heads/main.zip) and extract **the entire folder**.
 3. Double-click **`install.cmd`**. If the layout does not switch automatically, choose **Settings → Look → night-desk**.
 
-The CMD installer uses Windows Robocopy. It needs no administrator privileges or PowerShell script execution. It installs or updates all eight modules under %USERPROFILE%\.config\herdr-app (or HERDR_APP_HOME), backs up existing modules under data/night-desk-installer, and keeps existing Night Desk layout and theme files, key bindings and shell profiles. To update, run the same installer from a freshly extracted ZIP.
+The CMD installer uses Windows Robocopy. It needs no administrator privileges or PowerShell script execution. It installs or updates all 12 modules under %USERPROFILE%\.config\herdr-app (or HERDR_APP_HOME), backs up existing modules under data/night-desk-installer, and keeps existing Night Desk layout and theme files, key bindings and shell profiles. To update, run the same installer from a freshly extracted ZIP.
 
 ~~~bat
 install.cmd --no-activate
@@ -18,6 +18,18 @@ install.cmd --files-only
 ~~~
 
 These are optional alternatives. The first installs without switching layouts. The second updates only an existing Files module. For runtime requirements, backup paths and opt-in session recovery, see the [Night Desk guide in Korean](NIGHT-DESK.md).
+
+## Install Night Desk and Files on macOS or Linux
+
+Open Herdr Desktop once, make sure `herdr-app` is on PATH and run the following from the extracted folder.
+
+~~~sh
+sh install-night-desk.sh
+~~~
+
+Use `--no-activate` to keep your current layout. The installer checks all 12 modules, backs up existing modules in `$HERDR_APP_HOME/data/night-desk-installer` and preserves existing layout and theme files. The default home is `~/.config/herdr-app`. The older `sh install.sh` installs Files alone.
+
+Windows PowerShell session recovery is Windows-only. On Linux, local trash uses `gio trash`. On macOS it uses `trash`. ZIP operations on either system require Python 3.8+. The Ubuntu installer test used a simulated Herdr CLI. Native macOS and Linux desktop sessions have not been verified for this update.
 
 ## What it adds
 
@@ -42,7 +54,7 @@ These are optional alternatives. The first installs without switching layouts. T
 - New file, new folder, rename, copy path, Show in Explorer, local Recycle Bin.
 - Transfers are grouped by selection with file-level status, saved names and retries. Name conflicts prompt to keep both, skip or replace a regular file. An optional checkbox applies a choice to the remaining compatible conflicts in that batch.
 - Click once to select a file. Space toggles read-only image, ZIP, text or Markdown previews in Files, including Split. Enter and double-click also open files. Esc, Back or Up closes the preview first.
-- Local Windows files; remote Linux/macOS and remote Windows paths in machines connected to Herdr.
+- Local file operations use platform-specific tools. Herdr machines can expose remote Linux, macOS or Windows paths.
 
 ## Optional Files-only installation for Pixel HQ
 
@@ -96,11 +108,7 @@ python -X utf8 tests/windows_smoke.py
 The smoke check uses disposable local files to exercise Windows filesystem operations,
 detached transfers, Unicode/quotes/brackets, duplicate names, hidden folder contents and
 Windows destination finalization. It never connects to a user's server unless explicitly invoked with `--remote-machine <alias>`.
-A real Windows-to-Linux SCP roundtrip has also passed on a configured test host, with a
-Unicode/brackets/apostrophe filename and byte-identical content. Remote Windows helpers
-passed an in-memory encoded-command check on local Windows, but a real remote Windows
-connection has not been tested. Real remote
-Linux/Windows transfers require a configured test host; do not infer those from a local pass.
+A Windows-to-Linux SCP roundtrip has passed on a configured test host. Windows-to-Windows overwrite was separately tested with a disposable file transferred over SCP and finalized by Herdr on a remote Windows PC. If the SCP account owns the staged file and Windows denies replacement, Herdr retries once with its own temporary copy after rechecking the destination.
 
 ## Publishing / credits
 

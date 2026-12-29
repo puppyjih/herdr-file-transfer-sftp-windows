@@ -11,6 +11,9 @@ const [device, a, b] = catalog([{space: "DEVICE", ssh: "device", folder: "C:\\Wo
 ]);
 const list = [device, a, b];
 assert.equal(a.ssh, undefined);
+const unix = catalog([], [{name:"A", folder:"/work/A"}, {name:"a", folder:"/work/a"}]);
+assert.equal(unix.length, 2);
+assert.equal(activeProject(unix, {}, "/work/A/tests").name, "A");
 assert.equal(catalog([], [a, { ...a, folder: "c:/work/lab/" }]).length, 1);
 assert.equal(matchSpace(device, [{ named: true, name: "DEVICE", machine: "other" }]), undefined);
 assert.equal(matchSpace(device, [{ named: false, name: "DEVICE" }]), undefined);

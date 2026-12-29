@@ -1,7 +1,8 @@
 // Folder identity, display names and remote profiles have different purposes.
 // Never trust project text, or an identically named remote space, as a launch profile.
 export function key(path) {
-  return String(path || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const value = String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^(?:[A-Za-z]:|\/\/)/.test(value) ? value.toLowerCase() : value;
 }
 
 export function findBlock(tree, id) {
