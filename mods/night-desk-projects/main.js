@@ -1,4 +1,6 @@
 import { View, div, svg } from "gpui-kit";
+import { Handoff } from "./handoff.js";
+import { archiveScope, openArchive, RecapOverview, RecapHistory } from "./auto-recap.js";
 import { h_flex, v_flex, InputState, Input, TextView } from "gpui-base";
 import { theme, props, run, layout, spaces, focused, shared, setShared, pickFolder, checking,
   appHome, readTextFile, writeTextFile, notify } from "herdr";
@@ -12,7 +14,11 @@ const icon = (name, n = 14) => svg("mods/workspace-chrome/" + name + ".svg").siz
 const all = () => catalog(findBlock(layout(), "tabs")?.content?.props?.projectLaunchers, shared(LIST));
 const active = () => spaces().find(s => s.active);
 const path = (project, file) => (project.memoryFolder || project.folder) + "/" + file;
-const projectAt = (list, space) => activeProject(list, space, focused()?.cwd);
+const snapshot = () => shared("night-desk.recap.auto");
+const projectAt = (list, space) => {
+  const linked = !space?.machine && snapshot()?.links?.[space?.id];
+  return list.find(p => p.id === linked) || activeProject(list, space, focused()?.cwd);
+};
 const listKey = (name, fallback = []) => Array.isArray(shared(name)) ? shared(name) : fallback;
 
 function button(id, label, action, graphic, emphasis = false, hint = "") {
@@ -85,6 +91,14 @@ function showMemory(p) {
 
 export default class Projects extends View {
   init(_props, cx) {
+    if (props()?.archive) {
+      this.historyWindow = new RecapHistory(props().archive,cx);
+      return;
+    }
+    if (props()?.handoff) {
+      this.handoff = new Handoff(props().handoff, all);
+      return;
+    }
     this.panel = !!props()?.memoryPanel;
     this.cx = cx;
     this.query = "";
@@ -101,6 +115,7 @@ export default class Projects extends View {
     this.search = InputState.new({ placeholder: this.panel ? "작업 기록 검색" : "작업 이름이나 폴더 검색" });
     this.search.on("change", (_, cx) => { this.query = this.search.value().trim(); cx.notify(); });
     if (this.panel) {
+      this.overview = new RecapOverview(cx);
       this.note = InputState.new({ placeholder: "결정이나 다음 할 일을 한 줄로 기록" });
       this.note.on("submit", (_, cx) => this.save(cx));
       if (!checking()) cx.timer.every(5000, cx => {
@@ -213,6 +228,9 @@ export default class Projects extends View {
       }
     } else {
       for (const g of top) body.child(this.card(t,g));
+      const workspace=archiveScope(snapshot(),active(),null);
+      if (workspace.count && !active()?.machine && !projectAt(all(),active())) body.child(
+        row().child(button("space-archive",workspace.name+" · 답변 원문 "+workspace.count+"건",()=>openArchive(workspace),"archive")));
       if (!groups.length) body.child(text("폴더를 추가하면 이곳에서 프로젝트를 열고 작업 기록을 확인할 수 있습니다.",t.muted));
       if (stored.length) {
         body.child(row().id("archive-fold").h(41).px(9).rounded(8).cursor_pointer().hover(s => s.bg(t.hover))
@@ -275,7 +293,7 @@ export default class Projects extends View {
         if (version !== this.version) return;
         this.raw = value;
         this.docs = documents(value, this.history);
-        this.section = "overview";
+        this.section = "notes";
         this.note.set_value("");
         this.search.set_value("");
         this.query = "";
@@ -368,7 +386,7 @@ export default class Projects extends View {
     } else {
       const original = this.raw || "";
       const sub = q ? original.split(/\n\s*\n/).filter(part=>part.toLowerCase().includes(q)).join("\n\n") : original;
-      body.child(button("return-summary","핵심으로",cx=>this.sectionTo("overview",cx),"chevron-left"));
+      body.child(button("return-summary","요약으로",cx=>this.sectionTo("overview",cx),"chevron-left"));
       if (sub) body.child(div().text_size(14).child(TextView.markdown("original-"+this.project.id,
         sub.replace(/!?\[([^\]]*)\]\([^)\n]*\)/g,"$1")).raw_html(false).selectable(true)));
       else body.child(text("표시할 내용이 없습니다.",t.muted));
@@ -396,25 +414,35 @@ export default class Projects extends View {
       .when(!!p && p.id !== current?.id, el => el.child(current ?
         button("follow","현재 작업",()=>setShared(PREVIEW,null),"layers") : caption("미리보기",violet)))
       .child(close()));
-    if (!p) return panel.child(text("Projects에서 폴더를 추가하세요.",t.muted));
-    const dir=p.memoryFolder || p.folder;
+    const live=snapshot(), target=archiveScope(live,space,p);
+    if (!p) {
+      if (!space?.machine && target.count) {
+        const body=scroll("recap-space-"+target.key);
+        this.overview.render(t,body,target,live);
+        return panel.child(title(target.name,18)).child(body);
+      }
+      return panel.child(text("Projects에서 폴더를 추가하세요.",t.muted));
+    }
     const sharedName=p.memoryFolder?.replace(/\\/g,"/").split("/").pop();
     const history=historyEntries(this.history), logs=entries(this.raw);
     const source=p.ssh ? "SSH · " + p.ssh + (sharedName ? "    /    " + sharedName + " 기록" : "") :
       p.archive ? "기록 폴더 · " + p.name : p.folder;
-    panel.child(v_flex().gap(5).flex_none().min_w(0)
-      .child(row().child(title(p.label,18)).child(gap())
+    panel.child(row().child(title(p.label,18).tooltip(source)).child(gap())
         .child(button("memory-pin","",()=>togglePin(group,p),group.pinned && group.primary.id===p.id?"pin":"pin-off",group.pinned && group.primary.id===p.id,
-          group.pinned && group.primary.id===p.id?"주제 고정 해제":"이 작업을 주제 대표로 고정")))
-      .child(div().truncate().text_color(t.muted).text_size(13.5).tooltip(dir).child(source)));
+          group.pinned && group.primary.id===p.id?"주제 고정 해제":"이 작업을 주제 대표로 고정")));
     panel.child(row().gap(5)
-      .children([["overview","핵심"],["notes","메모" + (logs.length?" "+logs.length:"")],["history","대화" + (history.length?" "+history.length:"")]]
+      .children([["overview","요약"],["notes","메모" + (logs.length?" "+logs.length:"")],["history","이전 대화" + (history.length?" "+history.length:"")]]
         .map(([id,label])=>button("section-"+id,label,cx=>this.sectionTo(id,cx),null,this.section===id)))
-      .child(gap()).child(button("reload","",cx=>this.load(p,cx),"clock",false,"다시 읽기")));
+      .child(gap()).child(button("reload","",cx=>{this.load(p,cx);this.overview.load(target,live,true);},"clock",false,"다시 읽기")));
     if (this.section==="history" || this.section==="source") panel.child(row().child(field(this.search,t)));
     const body=scroll("brief-"+p.id+"-"+this.section+"-"+this.query);
-    if (this.problem || !this.docs) body.child(text(this.problem || "작업 기록을 읽고 있습니다…",t.muted));
-    else if (this.section==="overview") this.summary(t,p,body,logs);
+    if (this.section==="overview" && !live?.disabled && (target.count || live?.error || (!this.raw && !p.brief && !this.problem))) {
+      this.overview.render(t,body,target,live,(this.raw || p.brief) ? cx=>this.sectionTo("document",cx) : null);
+    } else if (this.problem || !this.docs) body.child(text(this.problem || "작업 기록을 읽고 있습니다…",t.muted));
+    else if (this.section==="document" || this.section==="overview") {
+      if(this.section==="document")body.child(button("return-topics","작업 요약",cx=>this.sectionTo("overview",cx),"chevron-left"));
+      this.summary(t,p,body,logs);
+    }
     else this.detail(t,body,logs,history);
     if (this.section==="notes" && !p.ssh) body.child(row().child(button("remove",this.confirm===p.id?"목록에서만 제외할게요":"목록에서 제외",
       cx=>this.remove(p,cx),"minus",false,"원본 폴더는 유지됩니다")));
@@ -437,6 +465,8 @@ export default class Projects extends View {
   }
 
   render() {
+    if (this.historyWindow) return this.historyWindow.render(theme());
+    if (this.handoff) return this.handoff.render(theme());
     return this.panel ? this.memory(theme()) : this.launcher(theme());
   }
 }

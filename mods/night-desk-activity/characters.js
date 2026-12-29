@@ -53,6 +53,49 @@ export function animalIndex(address) {
   return hash % ANIMAL_COUNT;
 }
 
+// Use the address as a preference. Retain existing pets before letting new
+// tasks claim their preferred animal, regardless of status or desk position.
+export function assignAnimals(previous, addresses, visible, lastVisible = new Set()) {
+  const result = new Map();
+  const counts = Array(ANIMAL_COUNT).fill(0);
+  const ids = [...new Set(addresses)].sort((a,b) =>
+    Number(lastVisible.has(b)) - Number(lastVisible.has(a)) ||
+    Number(a.includes("/")) - Number(b.includes("/")) || a.localeCompare(b));
+  const shown = ids.filter(id => visible.has(id));
+  const hidden = ids.filter(id => !visible.has(id));
+  function allocate(group) {
+    // With N tasks, each pet gets floor(N / 8) uses, and N % 8 pets
+    // get one extra. Reserve old assignments within that budget first.
+    const total = result.size + group.length;
+    const base = Math.floor(total / ANIMAL_COUNT);
+    let extra = total % ANIMAL_COUNT - counts.filter(n => n > base).length;
+    function take(id, index) {
+      if (!Number.isInteger(index) || index < 0 || index >= ANIMAL_COUNT) return;
+      if (counts[index] > base || (counts[index] === base && !extra)) return;
+      if (counts[index] === base) extra--;
+      result.set(id, index);
+      counts[index]++;
+    }
+    for (const id of group) {
+      take(id, previous[id]);
+    }
+    for (const id of group) {
+      if (!result.has(id)) take(id, animalIndex(id));
+    }
+    for (const id of group) {
+      if (!result.has(id)) take(id, counts.indexOf(Math.min(...counts)));
+    }
+  }
+  // When there are more agents than designs, idle agents outside the
+  // current view must not consume a design needed by a visible desk.
+  if (ids.length <= ANIMAL_COUNT) allocate([...shown, ...hidden]);
+  else {
+    allocate(shown);
+    allocate(hidden);
+  }
+  return Object.fromEntries(result);
+}
+
 // Each letter is a pixel. Adjacent pixels of the same color are one rectangle.
 function drawGrid(grid, x, y, colors, rect) {
   const parts = [];
@@ -69,7 +112,7 @@ function drawGrid(grid, x, y, colors, rect) {
   return parts;
 }
 
-function drawHead(palette, status, rect) {
+function drawHead(palette, rect) {
   const { type } = palette;
   const head = drawGrid(palette.crown, 8, 1, {
     o: INK, m: palette.mid, h: palette.light, t: palette.blush, s: palette.shade,
@@ -88,18 +131,8 @@ function drawHead(palette, status, rect) {
   if (type === "panda") {
     head.push(rect(10, 11, 4, 4, palette.shade), rect(16, 11, 4, 4, palette.shade));
   }
-  if (status === "failed") {
-    for (const x of [10,17]) head.push(rect(x,12,3,1,INK),rect(x+1,11,1,3,INK),rect(x,10,3,1,INK));
-    head.push(rect(13,15,4,2,INK),rect(14,16,2,1,"#f68c8c"));
-  } else if (status === "idle") {
-    head.push(rect(11, 13, 2, 1, INK), rect(17, 13, 2, 1, INK));
-  } else if (status === "done") {
-    head.push(rect(11, 13, 2, 1, INK), rect(10, 14, 1, 1, INK),
-      rect(17, 13, 2, 1, INK), rect(19, 14, 1, 1, INK), rect(14, 16, 2, 1, "#ad6088"));
-  } else {
-    head.push(rect(11, 12, 2, 3, INK), rect(17, 12, 2, 3, INK),
-      rect(11, 12, 1, 1, "#fff8f7"), rect(17, 12, 1, 1, "#fff8f7"));
-  }
+  head.push(rect(11, 12, 2, 3, INK), rect(17, 12, 2, 3, INK),
+    rect(11, 12, 1, 1, "#fff8f7"), rect(17, 12, 1, 1, "#fff8f7"));
   if (type === "penguin") {
     head.push(rect(13, 15, 4, 1, "#ffbf61"), rect(14, 16, 2, 1, "#ef9851"));
   } else if (type === "koala") {
@@ -113,17 +146,14 @@ function drawHead(palette, status, rect) {
 }
 
 export function portraitPixels(index) {
-  return drawHead(ANIMALS[index], "working", (x, y, width, height, ink) => [x - 5, y, width, height, ink]);
+  return drawHead(ANIMALS[index], (x, y, width, height, ink) => [x - 5, y, width, height, ink]);
 }
 
-export function character(address, status, color, scale = 3, baby = null) {
-  const animal = ANIMALS[animalIndex(address)];
+export function character(address, { scale = 3, baby = null, action = "", index } = {}) {
+  const animal = ANIMALS[index] ?? ANIMALS[animalIndex(address)];
   const palette = baby === null ? animal : { ...animal, ...BABY_COLORS[baby % BABY_COLORS.length] };
   const rect = (x, y, w, h, ink) => div().absolute().left(x * scale).top(y * scale)
     .w(w * scale).h(h * scale).bg(ink);
-  const glide = (part, property, from, to, period) => part.loop(property, {
-    from: from * scale, to: to * scale, period, easing: "ease-in-out",
-  });
   const parts = [
     // Wide floor shadow and stool.
     rect(4, 29, 22, 2, "#14172b"), rect(7, 28, 17, 4, "#14172b"),
@@ -131,13 +161,7 @@ export function character(address, status, color, scale = 3, baby = null) {
     rect(13, 20, 5, 6, palette.shade), rect(14, 21, 3, 3, palette.trim),
     rect(16, 22, 1, 1, "#fff5d5"),
   ];
-  const head = drawHead(palette, status === "filing" ? "done" : status, rect);
-  const face = div().absolute().left(0).top(0).w(30 * scale).h(21 * scale).children(head);
-  if (status === "idle") glide(face, "top", 0, 1, 2000);
-  if (status === "done") glide(face, "top", 0, -2, 760);
-  if (status === "failed") glide(face, "left", -1, 1, 240);
-  if (status === "working") glide(face, "top", 0, 0.6, 710);
-  parts.push(face);
+  parts.push(...drawHead(palette, rect));
 
   parts.push(
     // Legs and the colorful edge of the miniature desk.
@@ -149,52 +173,32 @@ export function character(address, status, color, scale = 3, baby = null) {
     rect(18, 22, 3, 2, palette.shade), rect(18, 22, 2, 1, palette.light),
   );
 
-  // Each moving group uses local pixel coordinates. The native compositor runs
-  // the motions without a script or a terminal refresh on each animation frame.
-  const group = (x, y, w, h, children) => div().absolute().left(x * scale).top(y * scale)
-    .w(w * scale).h(h * scale).children(children);
-  const paw = (x, y) => group(x,y,4,3,[rect(0,0,4,3,INK),rect(1,0,2,2,palette.light),rect(1,2,2,1,palette.shade)]);
-  if (status === "working" || status === "blocked" || status === "failed") {
-    // Lit screen, keyboard, two independently moving paws and cursor.
-    parts.push(rect(6,17,11,7,INK),rect(7,18,9,5,"#293757"),rect(8,19,4,1,"#9cdffa"),
-      rect(9,20,6,1,"#cba6f7"),rect(8,21,3,1,"#9feac2"),rect(6,23,16,2,INK),
-      rect(7,23,14,1,"#c2d7ed"),rect(14,22,7,1,"#536d92"));
-    if (status === "working") {
-      parts.push(glide(paw(14,20),"top",19,21,320),glide(paw(19,19),"top",21,19,360),
-        rect(12,21,1,1,"#fcfac5").loop("opacity",{from:0.15,to:1,period:620}),
-        glide(rect(24,10,1,2,color),"top",11,9,600),rect(26,12,2,1,palette.trim));
-    } else {
-      const failure = status === "failed";
-      const symbol = failure ? [".rr.",".rr.",".rr.",".rr.","....",".rr."] : ["rrr.","..rr",".rr.",".r..","....",".r.."];
-      const badge = group(23,7,4,6,drawGrid(symbol,0,0,{r:failure?"#ff8097":"#ffe299"},rect));
-      parts.push(glide(badge,"top",8,6,700),glide(paw(5,13),"top",13,15,380),
-        glide(paw(20,14),"top",15,13,410));
-      if (failure) parts.push(glide(group(4,7,3,4,[rect(1,0,1,2,"#b7f8ff"),rect(0,2,3,2,"#65c7ff")]),"top",6,11,750));
+  const sprite = (x, y, w, h, parts) => div().absolute().left(x*scale).top(y*scale)
+    .w(w*scale).h(h*scale).children(parts);
+  // All work modes share the same desk and display. Only the hands or the
+  // small reading lens move, by one pixel each way.
+  const coding = action === "coding", reading = action === "reading";
+  parts.push(rect(9,18,12,7,INK), rect(10,19,10,5,"#273654"),
+    rect(11,19,5,1,"#89abcd"), rect(12,21,6,1,coding?"#8bd5c2":"#7a96b9"),
+    rect(11,23,4,1,"#7c719f"), rect(9,24,12,1,"#adadcc"));
+  if(coding) {
+    parts.push(rect(17,19,2,1,"#f4b3b6"),rect(16,23,2,1,"#a2d7cc"));
+    for (const x of [7,20]) {
+      const from=x===7?21:22;
+      parts.push(sprite(x,from,3,2,[rect(0,0,3,2,palette.shade),rect(0,0,2,1,palette.light)])
+        .loop("top",{from:from*scale,to:(43-from)*scale,period:1340,easing:"ease-in-out"}));
     }
-  } else if (status === "done" || status === "filing") {
-    // A stamped sheet descends behind the lip of the red out-tray.
-    parts.push(rect(17,19,10,5,INK),rect(18,20,8,3,"#7b344a"),paw(9,19));
-    const paper = group(18,14,8,9,[
-      rect(0,0,8,9,INK),rect(1,1,6,7,"#fff1d5"),rect(2,2,4,1,"#6886ae"),rect(2,4,3,1,"#6886ae"),
-      rect(4,6,1,1,"#3a906d"),rect(5,5,1,1,"#3a906d"),rect(0,5,2,2,palette.light),
-    ]);
-    if (status === "filing") {
-      glide(paper,"top",9,16,1550);
-      glide(paper,"left",14,18,1550);
-    }
-    parts.push(paper,rect(17,21,10,3,"#ce6061"),rect(17,21,10,1,"#ffac78"),rect(20,22,4,1,"#ffedbd"));
-    for (const [x,y,ink] of [[4,10,"#ffd777"],[25,10,"#fff0a4"]]) {
-      parts.push(glide(group(x,y,3,3,[rect(0,1,3,1,ink),rect(1,0,1,3,ink)]),"top",y,y-3,1280));
-    }
-  } else {
-    // Raise the mug to the mouth. The steam drifts above the rim.
-    const steam = group(2,-4,5,4,[rect(0,1,1,2,"#e9dfcc"),rect(1,0,1,1,"#fff3df"),rect(3,1,1,2,"#f6ebdd")]);
-    glide(steam,"top",-2,-5,1700).loop("opacity",{from:0.95,to:0.25,period:1700});
-    const cup = group(11,18,10,6,[steam,rect(0,0,8,6,INK),rect(1,1,6,4,"#ffe2be"),
-      rect(1,1,6,1,"#8e5037"),rect(1,4,6,1,"#f3ad71"),rect(7,1,3,1,"#ffe2be"),
-      rect(9,2,1,2,"#ffe2be"),rect(7,4,3,1,"#ffe2be"),
-      rect(-1,2,2,2,palette.light),rect(7,3,2,2,palette.light)]);
-    parts.push(glide(cup,"top",18,15,3200));
+  } else if(reading) {
+    const lens=drawGrid([".ooo...","obwbo..","owbbo..","obbbo..",".oooo..",".....o.","......o"],0,0,
+      {o:"#e7bb83",b:"#426084",w:"#b7ebec"},rect);
+    parts.push(sprite(16,18,7,7,lens)
+      .loop("left",{from:15*scale,to:17*scale,period:4200,easing:"ease-in-out"}));
   }
+  if(action==="blocked") {
+    parts.push(sprite(10,-1,10,11,drawGrid(["..oooooo..",".ohhhhhho.","oyyywwyyyo","oyyywwyyyo",
+      "oyyywwyyyo","oyyywwyyyo","oyyyyyyyyo","oyyywwyyyo",".oyyyyyyo.","..ooyyoo..","....oo...."],0,0,
+      {o:INK,h:"#fff6b9",y:"#ffb643",w:"#451627"},rect)));
+  }
+
   return div().relative().flex_none().w(30 * scale).h(32 * scale).children(parts);
 }

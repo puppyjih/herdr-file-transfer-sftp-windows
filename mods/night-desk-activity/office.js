@@ -25,10 +25,48 @@ export function officeReport(snapshot, receipts, agents, now = new Date()) {
     finished: snapshot && !snapshot.error ? completed.size : null, working: active.size, unread: pending.size, latest };
 }
 
+// Require a second sample before changing the tiny desk activity. The
+// surrounding agent state (notably an input request) is always immediate.
+export function settleAction(previous, next, now) {
+  const wanted = next?.kind || null;
+  const shown = previous?.shown ?? null;
+  if (wanted === (shown?.kind || null)) {
+    return {shown: next, changedAt:previous?.changedAt || 0};
+  }
+  if (previous?.candidate === wanted && now - previous.changedAt >= 9000) {
+    return {shown:next, changedAt:now};
+  }
+  return {shown, candidate:wanted, changedAt:previous?.changedAt || 0};
+}
+
 export function deskStatus(agent, family, report) {
-  if (agent.status === "blocked" || agent.status === "working") return agent.status;
+  if (agent.status === "blocked") return "blocked";
+  if (agent.status === "working") {
+    const action = family?.action;
+    const fresh = action && (!agent.since || action.at >= agent.since - 1000) &&
+      (action.running || Date.now() - action.at < 18000);
+    return fresh && ["coding", "reading"].includes(action.kind) ? action.kind : "working";
+  }
   if (agent.status === "failed" || agent.status === "error" || family?.failed) return "failed";
-  const delivery = report.latest.get(agent.address);
+  const delivery = report?.latest?.get(agent.address);
   if (delivery && (!family?.root || delivery === family.root)) return "filing";
   return agent.status === "done" ? "done" : "idle";
+}
+
+export function showDesk({ agent, family }, scope, activeSpace) {
+  if (scope === "space") return activeSpace != null && agent.space === activeSpace;
+  return agent.pinned || agent.status === "blocked" || agent.status === "working" || agent.status === "done"
+    || family.some(child => child.status === "working");
+}
+
+// Preserve reading order, not absolute slots. Fill every row from the left
+// and put new or returning agents after the desks already on screen.
+export function deskSeats(previous, addresses) {
+  const waiting = new Set(addresses);
+  const seats = new Map();
+  for (const id of previous.keys()) {
+    if (waiting.delete(id)) seats.set(id,seats.size);
+  }
+  for (const id of waiting) seats.set(id,seats.size);
+  return seats;
 }

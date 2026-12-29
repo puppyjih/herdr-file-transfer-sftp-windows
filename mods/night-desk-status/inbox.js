@@ -7,6 +7,17 @@ const RECEIPTS = "night-desk.inbox.receipts";
 const TRACKED = "inbox-tracked-v1";
 const START = "inbox-start-v1";
 const PAGE_SIZE = 40;
+const RECAP = "night-desk.recap.auto";
+
+const folderKey = path => String(path || "").replace(/\\/g,"/").replace(/^\/\/\?\//,"").replace(/\/+$/,"").toLowerCase();
+// A preview panel can show a different project. Only use the source
+// terminal's own working directory and registered local project roots.
+export function sourceProject(cwd, projects) {
+  const dir = folderKey(cwd);
+  return projects.filter(p=>!p.ssh && !p.archive).map(p=>folderKey(p.folder))
+    .filter(base => base && (dir === base || dir.startsWith(base+"/")))
+    .sort((a,b)=>b.length-a.length)[0] || "";
+}
 
 function listState() {
   const snapshot = shared(SNAPSHOT);
@@ -61,20 +72,26 @@ export class InboxFeed {
         const byPane = new Map(panes().map(pane => [pane.pane, pane]));
         const byAddress = new Map(terminals().map(terminal => [terminal.address, terminal]));
         const remoteSpaces = new Set(spaces().filter(space => space.machine).map(space => space.id));
+        const projects = shared("night-desk.projects") || [];
         const targets = agents().filter(agent => !agent.address.includes("/") && !remoteSpaces.has(agent.space)
           && /codex/i.test(agent.app || agent.program?.name || ""))
-          .map(agent => ({ address: agent.address, title: agent.title || byAddress.get(agent.address)?.title,
-            space: agent.space_name, cwd: byPane.get(agent.pane)?.cwd || byAddress.get(agent.address)?.cwd }))
+          .map(agent => {
+            const cwd = byPane.get(agent.pane)?.cwd || byAddress.get(agent.address)?.cwd;
+            return { address:agent.address, title:agent.title || byAddress.get(agent.address)?.title,
+              space:agent.space_name, spaceId:agent.space, cwd, project:sourceProject(cwd,projects) };
+          })
           .filter(target => target.title && target.cwd);
-        const request = JSON.stringify({ targets, tracked: this.tracked });
+        const request = JSON.stringify({ targets, tracked: this.tracked, autoRecap:true });
         const script = appHome() + "/mods/night-desk-activity/codex-children.py";
         const candidates = this.python ? [this.python] : window()?.platform === "windows"
           ? [appHome() + "/data/night-desk/python/python.exe", "python", "py", "python3"] : ["python3", "python"];
         for (const python of candidates) {
-          const result = await exec(python, [script, "inbox", request], { timeout: 9000 }).catch(() => null);
+          const result = await exec(python, ["-B", script, "inbox", request], { timeout: 9000 }).catch(() => null);
           if (result?.code !== 0 || !result.stdout) continue;
           const data = JSON.parse(result.stdout);
           this.python = python;
+          const recap = data.recap || {error:"unavailable"};
+          this.publishRecap(recap.error ? {...shared(RECAP),error:recap.error} : {...recap,python});
           const tracked = JSON.stringify(data.tracked);
           if (this.trackedText !== tracked) {
             this.tracked = data.tracked;
@@ -95,7 +112,15 @@ export class InboxFeed {
     });
   }
 
+  publishRecap(value) {
+    const signature = JSON.stringify(value);
+    if (this.recapSignature === signature) return;
+    this.recapSignature = signature;
+    setShared(RECAP,value);
+  }
+
   reportError() {
+    this.publishRecap({...shared(RECAP),error:"unavailable"});
     const current = shared(SNAPSHOT) ?? { start: this.start, groups: [] };
     if (!current.error) setShared(SNAPSHOT, { ...current, error: true });
   }

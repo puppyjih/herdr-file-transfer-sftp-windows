@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -40,8 +41,11 @@ def roots_for(state, targets):
     for target in targets:
         full = title_key(target.get("title"))
         folder = folder_key(target.get("cwd"))
-        title = full.rsplit(" | ", 1)[0]
-        matches = by_title.get((folder, full), set()) | by_title.get((folder, title), set())
+        # Codex alternates [ ! ] / [ . ] while asking for input. Keep exact
+        # candidates too so an ambiguous status prefix never chooses a thread.
+        stripped = re.sub(r"^\[\s*[!.]\s*\]\s*(?:action required\s*\|\s*)?", "", full)
+        labels = {full, stripped, full.rsplit(" | ", 1)[0], stripped.rsplit(" | ", 1)[0]}
+        matches = set().union(*(by_title.get((folder, label), set()) for label in labels))
         if folder and len(matches) == 1:
             yield target, next(iter(matches))
 
@@ -89,6 +93,50 @@ def children_for(state, history, root, home):
     return working + recent
 
 
+# Only inspect tool metadata for the matching, active turn. A short tail makes
+# even sub-second edits visible between polls. Never return commands or output.
+ACTION_WINDOW_MS = 18000
+COMMAND_START = r"(?:^|[\r\n;|&]|\s-(?:command|c)\s+)\s*['\" ]*"
+WRITE = re.compile(COMMAND_START + r"(?:apply_patch|set-content|add-content|out-file|new-item\s+.*?-itemtype\s+file|tee|sed\s+-i)\b", re.I)
+READ = re.compile(COMMAND_START + r"(?:get-content|get-childitem|select-string|import-csv|get-item|rg|grep|cat|ls|findstr|head|tail|less|git\s+(?:show|diff)|sed\s+-n)\b", re.I)
+
+
+def classify_action(kind, actions, command):
+    if kind == "fileChange":
+        return "coding"
+    if kind == "imageView":
+        return "reading"
+    if kind != "commandExecution":
+        return None
+    if WRITE.search(command):
+        return "coding"
+    if any(item.get("type") in ("read", "listFiles", "search") for item in actions) or READ.search(command):
+        return "reading"
+    return None
+
+
+def active_action(history, root, turn, now_ms):
+    row = history.execute("""
+        SELECT item_type, coalesce(completed_at_ms, started_at_ms, created_at_ms),
+               json_extract(item_json,'$.status'), json_extract(item_json,'$.commandActions'),
+               substr(json_extract(item_json,'$.command'),1,4096)
+        FROM thread_items WHERE thread_id=? AND turn_id=?
+            AND item_type IN ('fileChange','commandExecution','imageView','mcpToolCall','webSearch','dynamicToolCall')
+        ORDER BY rollout_ordinal DESC LIMIT 1
+    """, (root, turn)).fetchone()
+    if not row:
+        return None
+    kind, timestamp, status, actions, command = row
+    if not timestamp or status in ("failed", "declined", "cancelled", "canceled"):
+        return None
+    if status != "inProgress" and not 0 <= now_ms - timestamp < ACTION_WINDOW_MS:
+        return None
+    action = classify_action(kind, json.loads(actions or "[]") or [], command or "")
+    if action:
+        return {"kind": action, "at": timestamp, "running": status == "inProgress"}
+    return None
+
+
 def read_families(home, targets):
     state_file = home / "state_5.sqlite"
     history_file = home / "thread_history_1.sqlite"
@@ -99,10 +147,16 @@ def read_families(home, targets):
         for target, root in roots_for(state, targets):
             children = children_for(state, history, root, home)
             latest = history.execute(
-                "SELECT status FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1",
+                "SELECT status,turn_id FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1",
                 (root,),
             ).fetchone()
-            families[target["address"]] = {"title": target["title"], "cwd": target["cwd"],
+            action = None
+            if latest and latest[0] == "inProgress" and target.get("working"):
+                try:
+                    action = active_action(history, root, latest[1], int(time.time() * 1000))
+                except (sqlite3.Error, ValueError, TypeError, AttributeError):
+                    pass  # Missing optional activity metadata must not hide the family.
+            families[target["address"]] = {"title": target["title"], "cwd": target["cwd"], "action": action,
                                             "root": root, "children": children,
                                             "failed": bool(latest and latest[0] == "failed")}
         return families
@@ -184,7 +238,9 @@ def read_inbox(home, request):
     groups = {}
     with read_only(state_file) as state, read_only(history_file) as history:
         for target, root in roots_for(state, request.get("targets", [])):
-            tracked[root] = {"address": target["address"], "space": target.get("space") or ""}
+            tracked[root] = {"address": target["address"], "space": target.get("space") or "",
+                             "spaceId": target.get("spaceId") or "", "project": target.get("project") or "",
+                             "cwd": target.get("cwd") or ""}
         for root, metadata in tracked.items():
             primary = state.execute("""
                 SELECT coalesce(nullif(name,''), nullif(title,''), 'Codex') FROM threads
@@ -216,12 +272,27 @@ def read_inbox(home, request):
     for group in groups.values():
         group["results"].sort(key=lambda row: (row["child"] != group["root"], -row["at"], row["id"]))
         group["at"] = max(row["at"] for row in group["results"])
-    return {"tracked": tracked, "groups": sorted(groups.values(), key=lambda group: (-group["at"], group["id"]))}
+    result = {"tracked": tracked, "groups": sorted(groups.values(), key=lambda group: (-group["at"], group["id"]))}
+    if request.get("autoRecap"):
+        # The inbox remains available even if the separate local archive is busy.
+        try:
+            from recap_store import sync
+            with read_only(history_file) as history:
+                result["recap"] = sync(history, tracked, result["groups"])
+        except (ImportError, ValueError, OSError, sqlite3.Error) as error:
+            result["recap"] = {"error": type(error).__name__}
+    return result
 
 
 if __name__ == "__main__":
     base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
-    if sys.argv[1] == "result":
+    if sys.argv[1] == "recap-list":
+        from recap_store import records
+        result = records(json.loads(sys.argv[2]))
+    elif sys.argv[1] == "recap-result":
+        from recap_store import answer
+        result = answer(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "result":
         turn = sys.argv[4] if len(sys.argv) > 4 else None
         result = read_result(base, sys.argv[2], sys.argv[3], turn)
     elif sys.argv[1] == "inbox":

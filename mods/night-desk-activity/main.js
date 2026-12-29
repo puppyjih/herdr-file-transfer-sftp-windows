@@ -1,22 +1,23 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, appHome, checking, exec, openOverlay, panes, props, run, setAgentOrder, settings, shared, spaces, terminals, theme, window } from "herdr";
+import { agents, appHome, checking, exec, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, window } from "herdr";
 import { scene, yHorizon } from "./scene.js";
-import { officeReport, deskStatus } from "./office.js";
-import { scoreboard } from "./board.js";
-import { character } from "./characters.js";
+import { shiftAt, deskStatus, showDesk, deskSeats, settleAction } from "./office.js";
+import { assignAnimals, character } from "./characters.js";
 import { SubagentResult } from "./subagent-result.js";
 
 const DESK_HEIGHT = 136;
 const FAMILY_HEIGHT = 116;
 const POSITIONS_KEY = "desk-positions";
+const ANIMALS_KEY = "night-desk.animals";
 const STATUS = {
   failed: { label: "Error", color: "#f38ba8", order: 0 },
-  filing: { label: "Delivering", color: "#a6e3a1", order: 2 },
-  blocked: { label: "Needs input", color: "#f9e2af", order: 0 },
-  working: { label: "Typing", color: "#89b4fa", order: 1 },
+  blocked: { label: "입력 대기", color: "#ffcf83", order: 0 },
+  coding: { label: "코드 작성 중", color: "#82f3ce", order: 1 },
+  reading: { label: "파일 분석 중", color: "#ffda97", order: 1 },
+  working: { label: "Working", color: "#89b4fa", order: 1 },
   done: { label: "Done", color: "#a6e3a1", order: 2 },
-  idle: { label: "Coffee break", color: "#a6adc8", order: 3 },
+  idle: { label: "Idle", color: "#a6adc8", order: 3 },
 };
 const CHILD_STATUS = {
   ...STATUS,
@@ -56,17 +57,18 @@ function button(id, label, tip, onClick, t, selected = false) {
 }
 
 function agentName(agent, tab, terminal, customName) {
-  if (customName) return customName;
+  if (customName || agent.pane_name) return customName || agent.pane_name;
+  const title = String(agent.title || terminal?.title || "").replace(/^[\u2800-\u28ff✦✧⚡●◌\s]+/u, "")
+    .replace(/\s+\|\s+[^|]+$/, "").trim();
+  if (title && !/^(?:(?:\d+|codex|claude)$|[~\/]|[a-z]:\\)/i.test(title)) return title;
   if (tab?.named && tab.name) return tab.name;
-  const title = String(agent.title || "").trim().replace(/^[⚡✦]\s*/u, "");
-  if (title && !/^\d+$/.test(title)) return title;
   return terminal?.name || agent.program?.name || agent.app || agent.address;
 }
 
 function familyTarget(agent, pane, terminal) {
   const title = String(agent.title || terminal?.title || "").replace(/^[\u2800-\u28ff✦✧⚡●◌\s]+/u, "").trim();
   const cwd = pane?.cwd || terminal?.cwd;
-  return title && cwd && { address: agent.address, title, cwd };
+  return title && cwd && { address: agent.address, title, cwd, working: agent.status === "working" };
 }
 
 export default class PixelActivity extends View {
@@ -86,6 +88,8 @@ export default class PixelActivity extends View {
     this.bodyHeight = 300;
     this.drag = null;
     this.families = {};
+    this.seats = new Map();
+    this.activitySamples = new Map();
     this.expandedFamily = null;
     this.floorScroll = ScrollHandle.new();
     try {
@@ -96,14 +100,14 @@ export default class PixelActivity extends View {
     if (!checking()) {
       this.refreshQuota(cx);
       this.refreshFamilies(cx);
-      // A minute boundary changes the clock, lighting and today's totals.
+      // Repaint the clock and daylight on a minute boundary.
       const tick = () => cx.timer.after(60020 - Date.now() % 60000, cx => {
         if (window()?.visible) cx.notify();
         tick();
       });
       tick();
       cx.timer.every(300000, cx => this.refreshQuota(cx));
-      cx.timer.every(3000, cx => this.refreshFamilies(cx));
+      cx.timer.every(3000, cx => { if (window()?.visible) this.refreshFamilies(cx); });
     }
   }
 
@@ -132,6 +136,14 @@ export default class PixelActivity extends View {
             }
           }
         }
+        const samples = new Map();
+        for (const [address, item] of Object.entries(next)) {
+          if (!targets.some(target => target.address === address && target.working)) continue;
+          const state = settleAction(this.activitySamples.get(item.root), item.action, Date.now());
+          samples.set(item.root, state);
+          item.action = state.shown;
+        }
+        this.activitySamples = samples;
         const signature = JSON.stringify(next);
         if (signature !== this.familySignature) {
           this.familySignature = signature;
@@ -139,7 +151,12 @@ export default class PixelActivity extends View {
           cx.notify();
         }
       } catch {
-        // A temporary database read or decoder error can be retried on the next tick.
+        // Preserve the family, but don't animate a stale action after a read failure.
+        if (Object.values(this.families).some(item => item.action)) {
+          for (const item of Object.values(this.families)) item.action = null;
+          this.familySignature = null;
+          cx.notify();
+        }
       } finally { this.familyLoading = false; }
     });
   }
@@ -229,6 +246,7 @@ export default class PixelActivity extends View {
     const x = event.local_position.x * floorWidth / event.bounds.width - drag.grabX * tileWidth;
     const y = event.local_position.y * floorHeight / event.bounds.height - drag.grabY * DESK_HEIGHT;
     this.positions.set(drag.agent.address, {
+      roster: this.roster,
       x: maxX ? Math.min(maxX, Math.max(0, x)) / maxX : 0,
       y: Math.min(maxY, Math.max(0, y)),
     });
@@ -241,7 +259,7 @@ export default class PixelActivity extends View {
       .border_1().border_color(agent.pinned ? "#b58f50" : "#434861")
       .bg(agent.pinned ? "#463622" : "#20263b").text_color(agent.pinned ? "#ffdc91" : "#a7abc5")
       .cursor_pointer().hover(style => style.bg("#5b4933").text_color("#ffdc91"))
-      .tooltip(agent.pinned ? "Unpin desk" : "Pin desk")
+      .tooltip(agent.pinned ? "Unpin from All" : "Pin to keep visible in All")
       .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
       .on_click((_event, cx) => {
         cx.stop_propagation();
@@ -274,7 +292,6 @@ export default class PixelActivity extends View {
       .overflow_x_scrollbar().gap(4).items_start().px(5);
     row.children(item.family.map((child, index) => {
       const status = CHILD_STATUS[child.status] || STATUS.idle;
-      const spriteStatus = child.status === "stopped" ? "idle" : child.status;
       return v_flex().id("activity-baby-" + child.id).w(79).flex_none().items_center()
         .rounded(4).cursor_pointer().hover(style => style.bg(t.hover))
         .tooltip([child.name, status.label, child.task, "Click to read result"].filter(Boolean).join(" | "))
@@ -286,7 +303,7 @@ export default class PixelActivity extends View {
               task: child.task, status: child.status, parentTitle: item.title, address: item.agent.address,
               variant: index, python: this.familyPython ?? null } } });
         })
-        .child(character(item.agent.address, spriteStatus, status.color, 1.4, index))
+        .child(character(item.agent.address, { scale: 1.4, baby: index, index: item.animal }))
         .child(div().w_full().truncate().text_center().text_size(10).font_semibold().text_color(t.foreground).child(child.name))
         .child(div().text_size(9).text_color(status.color).child(status.label))
         .child(div().w_full().truncate().text_center().text_color(t.muted).text_size(9).child(child.task));
@@ -309,7 +326,7 @@ export default class PixelActivity extends View {
     const tile = v_flex().id("activity-character-" + agent.address)
       .w(width).flex_none().items_center().px(2).py(3).rounded(6)
       .hover(style => style.bg("#363953a8")).tooltip(tip)
-      .child(character(agent.address, item.pose, state.color, compact ? 1.25 : 3));
+      .child(character(agent.address, { scale: compact ? 1.25 : 3, action: item.status, index: item.animal }));
     const pin = this.pinButton(agent);
     const family = item.family.length ? this.familyButton(item) : null;
     if (compact) {
@@ -340,7 +357,7 @@ export default class PixelActivity extends View {
       .child(div().max_w_full().truncate().px(6).py(2).rounded(4).border_1()
         .border_color(agent.focused ? "#8dafeb" : "#535672").bg(agent.focused ? "#283957" : "#1b2035")
         .text_size(10).font_semibold().text_color(t.foreground).child(title))
-      .child(div().text_size(9).font_medium().text_color(state.color).child(state.label));
+      .child(div().px(5).rounded(3).bg("#14132acb").text_size(10).font_medium().text_color(state.color).child(state.label));
   }
 
   officeFloor(entries, t, width, height, top) {
@@ -349,12 +366,17 @@ export default class PixelActivity extends View {
     const tileWidth = Math.max(90, Math.min(125, Math.floor((width - 14 - (columns - 1) * gap) / columns)));
     const slots = [...entries].sort((a, b) => a.agent.address.localeCompare(b.agent.address, undefined, { numeric: true }));
     const availableWidth = width - tileWidth;
-    const desks = slots.map((item, index) => {
+    this.seats = deskSeats(this.seats,slots.map(item => item.agent.address));
+    // Manual coordinates belong to one arrangement. They must not leave a
+    // hole when a completed agent disappears or a different space opens.
+    this.roster = JSON.stringify([...this.seats.keys()]);
+    const desks = slots.map(item => {
       const address = item.agent.address;
-      const saved = this.positions.get(address);
+      const index = this.seats.get(address);
+      const position = this.positions.get(address);
+      const saved = position?.roster === this.roster ? position : null;
       const row = Math.floor(index / columns);
-      const inRow = Math.min(columns, slots.length - row * columns);
-      const left = (width - inRow * tileWidth - (inRow - 1) * gap) / 2;
+      const left = (width - columns * tileWidth - (columns - 1) * gap) / 2;
       const x = saved ? saved.x * availableWidth : left + (index % columns) * (tileWidth + gap);
       const y = saved ? saved.y : row * (DESK_HEIGHT + gap);
       return { item, address, x, y, tile: this.agentTile(item, t, tileWidth, false).absolute().left(x).top(y) };
@@ -375,7 +397,7 @@ export default class PixelActivity extends View {
     if (dragged) canvas.child(dragged.tile);
     if (!entries.length) {
       canvas.child(div().mx(10).p(6).rounded(5).bg("#151925df").text_size(10).text_color(t.muted)
-        .child(this.scope === "space" ? "No agents in this space" : "No agents yet"));
+        .child(this.scope === "space" ? "No agents in this space" : "진행 중이거나 대기·완료·고정된 작업이 없습니다"));
     }
     const floor = v_flex().id("activity-floor").absolute().top(top).bottom(0).left(0).right(0)
       .overflow_y_scrollbar().track_scroll(this.floorScroll).child(canvas);
@@ -384,7 +406,19 @@ export default class PixelActivity extends View {
     return floor;
   }
 
-  visibleAgents(report, live) {
+  syncAnimals(live, entries) {
+    const addresses = live.map(agent => agent.address);
+    const visible = new Set(entries.map(item => item.agent.address));
+    const previous = shared(ANIMALS_KEY) ?? {};
+    const next = assignAnimals(previous, addresses, visible, this.lastVisible);
+    this.lastVisible = visible;
+    for (const item of entries) item.animal = next[item.agent.address];
+    // Only this panel publishes. A shared write invalidates every view.
+    if (!checking() && (Object.keys(previous).length !== Object.keys(next).length ||
+        addresses.some(id => previous[id] !== next[id]))) setShared(ANIMALS_KEY, next);
+  }
+
+  visibleAgents(live) {
     const allSpaces = spaces();
     const active = allSpaces.find(space => space.active);
     const tabs = new Map(allSpaces.flatMap(space => space.tabs || []).map(tab => [tab.id, tab]));
@@ -400,12 +434,12 @@ export default class PixelActivity extends View {
       const family = sameTarget ? stored.children : [];
       const labels = terminal?.labels || {};
       const provider = agent.program?.name || agent.app || "Agent";
-      const pose = deskStatus(agent, sameTarget ? stored : null, report);
-      const state = STATUS[pose] || STATUS.idle;
+      const status = deskStatus(agent, sameTarget ? stored : null);
+      const state = STATUS[status] || STATUS.idle;
       const title = agentName(agent, tabs.get(agent.tab), terminal, names[agent.pane]?.name);
       const model = labels["agent.model"] || "";
-      return { agent, title, provider, pose, state, model, branch: pane?.branch, family, familyRoot: sameTarget ? stored.root : null };
-    }).filter(({ agent }) => this.scope === "all" || agent.space === active?.id)
+      return { agent, title, provider, status, state, model, branch: pane?.branch, family, familyRoot: sameTarget ? stored.root : null };
+    }).filter(item => showDesk(item, this.scope, active?.id))
       .sort((a, b) => a.state.order - b.state.order || Number(b.agent.pinned) - Number(a.agent.pinned)
       || (b.agent.seq || 0) - (a.agent.seq || 0));
   }
@@ -432,7 +466,7 @@ export default class PixelActivity extends View {
       ? v_flex().items_center().py(4)
       : h_flex().h(32).px(8).items_center().justify_end();
     root.child(controls.flex_none().gap(5)
-      .child(button("activity-scope-all", compact && width < 76 ? "A" : "All", "All agents, pinned desks first within each status",
+      .child(button("activity-scope-all", compact && width < 76 ? "A" : "All", "전체 작업공간의 진행·입력 대기·완료·고정 작업",
         (_event, cx) => { this.scope = "all"; cx.notify(); }, t, this.scope === "all"))
       .child(button("activity-scope-space", compact && width < 76 ? "S" : "Space", "Every agent in the current space, including idle",
         (_event, cx) => { this.scope = "space"; cx.notify(); }, t, this.scope === "space")));
@@ -448,16 +482,11 @@ export default class PixelActivity extends View {
     const roomHeight = Math.max(280, this.bodyHeight);
     const floorTop = compact ? 0 : Math.min(yHorizon(roomHeight) + 14, Math.max(0, this.bodyHeight - 124));
     const now = new Date(), live = agents();
-    const report = officeReport(shared("night-desk.inbox.snapshot"), shared("night-desk.inbox.receipts"), live, now);
     if (!compact) {
-      root.child(scoreboard(report, width));
-      body.child(scene(width, roomHeight, report.shift, now));
+      body.child(scene(width, roomHeight, shiftAt(now.getHours()), now));
     }
-    const entries = this.visibleAgents(report, live);
-    if (!checking() && report.latest.size && !this.deliveryPending) {
-      this.deliveryPending = true;
-      this.cx.timer.after(12050, cx => { this.deliveryPending = false; cx.notify(); });
-    }
+    const entries = this.visibleAgents(live);
+    this.syncAnimals(live, entries);
     if (!checking()) {
       const addresses = entries.map(item => item.agent.address);
       const signature = addresses.join("\0");
