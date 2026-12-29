@@ -60,7 +60,6 @@ def short(s):
     s = LEADING.sub("", s.strip(" •·—:!").rstrip("."))
     s = re.sub(r"^(?:다음에는|다음으로|다음은|다음 단계는|다음 작업은|아직은|아직)\s+", "", s)
     s = re.sub(r"^(?:추가로|새로|이번에|실제로|현재는)\s+", "", s)
-    s = re.sub(r"([가-힣A-Za-z0-9]+)(?:을|를) (?=\S+)", r"\1 ", s)
     s = re.sub(r"\b(?:작업|조치)까지 ", " ", s)
     for end, repl in ENDINGS:
         value, n = re.subn(end, repl, s)
@@ -70,7 +69,6 @@ def short(s):
     s = re.sub(r"^(?:다음|우선)\s*[:·-]\s*", "", s)
     s = re.sub(r"^(.{2,12}?)(?:이|가|은|는) (?=필요$|남음$|없음$|있음$|미확인$)",r"\1 ",s)
     s = re.sub(r"(?:은|는|이|가) (?:아직 )?(미확인|미검증|미완료|미해결)$",r" \1",s)
-    s = re.sub(r"(?:을|를) (확인|비교|수정|진행|적용|검토|실행|분석|검증|계측|측정|완료|선택|통과|추가|제거)$",r" \1",s)
     s = re.sub(r"^(.*?)도 모두 ", r"\1 모두 ", s)
     s = re.sub(r"문제(?:가|는) (모두 )?해결$", r"문제 \1해결", s)
     s = " ".join(s.split()).strip(" ,—").rstrip(".")
@@ -104,12 +102,10 @@ def fragments(text):
             continue
         if re.match(r"^(?:\d+안|안\s*\d+|옵션\s*\d+|시안\s*\d+)\s*[·.—:-]",line):
             continue
-        table = line.startswith("|")
-        if table:
-            cells = [cell.strip() for cell in line.strip("|").split("|") if cell.strip()]
-            if not cells or not re.search("완료|통과|확인|실패|대기|미검증|진행|불가|미해결",line):
-                continue
-            line = " ".join(cells)
+        # An individual cell like "4단계 순차 진행" describes a workflow,
+        # not work completed. Only the header-aware table reader may use it.
+        if line.count("|") >= 2:
+            continue
         match = LABEL.match(line)
         explicit = None
         if match:
@@ -132,7 +128,7 @@ def fragments(text):
         for phrase in re.split(r"(?<=[.!?。])\s+|(?:했지만|됐지만|했고|했으며|됐고|되었고)\s+",line):
             if not phrase or phrase.endswith("?") or re.search("새로고침|누르면|죄송|미안|양해|참고로|다시 말씀",phrase):
                 continue
-            yield phrase,explicit,section,table,header
+            yield phrase,explicit,section,header
 
 
 def table_progress(response):
@@ -159,8 +155,34 @@ def table_progress(response):
             return text+"."
 
 
+def comparison_sentence(label, left, right, unit):
+    """Describe what changed. Keep measurements, denominators and units in the evidence."""
+    if "/" in left or "/" in right:
+        return ""
+    a,b = float(left),float(right)
+    if a==b or re.search("미확인|예상|예측|목표|제한|최대 허용",label):
+        return ""
+    increased = b>a
+    if re.search("연속선 길이|용접선 길이|검출 길이",label) and unit in ("mm","cm"):
+        if "연속선" in label or "용접선" in label:
+            return "새 방식으로 선을 더 길게 찾음." if increased else "새 방식으로 찾은 선이 더 짧아짐."
+        return "더 긴 구간을 검출함." if increased else "검출한 구간이 더 짧아짐."
+    if re.search("처리 시간|응답 시간|실행 시간|대기 시간|로딩 시간",label) and unit in ("ms","s","초","분"):
+        metric = re.search(r"(처리|응답|실행|대기|로딩) 시간",label)[0]
+        return metric+"이 "+("늘어남." if increased else "줄어듦.")
+    if re.search("오차|오검출|누락|실패|불량",label) and units(label)<=20:
+        return label+(" 증가." if increased else " 감소.")
+    if re.search(r"(?:너비|폭|높이|간격)$",label) and unit=="px":
+        subject=re.sub(r"\s*(너비|폭|높이|간격)$","",label)
+        if not subject:
+            return ""
+        noun = "높이" if label.endswith("높이") else "간격" if label.endswith("간격") else "폭"
+        return f"{subject} {noun}" + ("을 " if noun!="높이" else "를 ") + ("늘림." if increased else "줄임.")
+    return ""
+
+
 def comparison(response):
-    """Prefer an observed before/after over a checklist count from the same reply."""
+    """Compare measurements only when both columns provide the same unit."""
     for block in re.finditer(r"(?m)(?:^[ \t]*\|[^\n]+(?:\n|$)){3,}", response):
         rows = [[normalize(cell) for cell in line.strip().strip("|").split("|")]
                 for line in block[0].splitlines()]
@@ -171,10 +193,13 @@ def comparison(response):
                 "복원|수정|변경|적용|현재|개선|이후|^후$",after):
             continue
         context = response[max(0,block.start()-130):block.start()].strip().split("\n")[-1]
-        sample = re.search(r"(?:저장|재생|오프라인)[^.\n]{0,25}?(\d+)\s*건",context)
-        prefix = "저장 "+sample[1]+"건, " if sample else ""
-        if not sample and re.search("오프라인|재생|저장|시뮬레이션",context):
-            prefix = "오프라인 " if "시뮬레이션" not in context else "모의 "
+        prefix = ""
+        if "시뮬레이션" in context:
+            prefix = "모의 시험에서 "
+        elif re.search("재생|저장",context):
+            prefix = "저장 자료에서 "
+        elif "오프라인" in context:
+            prefix = "오프라인 시험에서 "
         for cells in rows[2:]:
             if len(cells)!=3 or cells[1]==cells[2]:
                 continue
@@ -182,10 +207,12 @@ def comparison(response):
             nums=[re.fullmatch(r"([-+]?\d+(?:\.\d+)?(?:/\d+)?)\s*(mm|ms|px|cm|초|분|회|건|%|개|MB|GB|s|°)?",v) for v in (left,right)]
             if not all(nums) or nums[0][2]!=nums[1][2] or not re.search("[가-힣a-zA-Z]",label):
                 continue
-            label = label.replace("최장 연속선 길이 중앙값","연속선 중앙값")
             unit = nums[0][2] or ""
-            line = f"{prefix}{label} {nums[0][1]}→{nums[1][1]}{(' ' if unit in ('mm','cm','ms') else '')}{unit}."
-            if units(line)<=42:
+            line = comparison_sentence(label,nums[0][1],nums[1][1],unit)
+            if not line:
+                continue
+            line = prefix+line
+            if units(line)<=44:
                 yield "progress",line,f"{context} {label} · {before} {left} → {after} {right}"
 
 
@@ -195,8 +222,9 @@ def draft_review(response):
     drafts = re.search(r"(\d+)(?:가지|종|개)\s*(?:화면 |디자인 )?시안.{0,12}?(?:만들었|작성했|제작했|준비했)",text)
     if not drafts:
         return
-    proof = "·브라우저 확인" if re.search("브라우저에서.{0,30}확인",text) else ""
-    yield "progress",f"시안 {drafts[1]}종 제작{proof}.",drafts[0]+proof
+    proof = re.search("브라우저에서.{0,30}확인",text)
+    line = f"시안 {drafts[1]}개를 만들고 브라우저에서 확인함." if proof else f"시안 {drafts[1]}개를 만듦."
+    yield "progress",line,drafts[0]+(" · "+proof[0] if proof else "")
     screen = re.search(r"([\d,]+)\s*px\s*화면에서[^.]{0,80}?(3D|편집|미리보기) 영역이[^.]{0,18}?(\d+(?:\.\d+)?)%",text)
     if screen:
         yield "issue",f"{screen[1]}px 화면에서 {screen[2]} 영역 {screen[3]}%.",screen[0]
@@ -208,7 +236,7 @@ def draft_review(response):
             yield "next",line,choice[0]
 
 
-def incidental(line, table, focus):
+def incidental(line, focus):
     # Don't let access instructions displace the work done on the machine.
     if re.search(r"비밀번호|자격 증명|인증 토큰|다시 묻지|저한테|알려주세요|눌러주세요",line):
         return True
@@ -216,8 +244,6 @@ def incidental(line, table, focus):
             r"ssh|로그인|연결|접속|장비 이식|환경 이식",focus,re.I):
         return True
     if re.search(r"(?:신규|추가) 실패.{0,5}(?:없|0건)|변경 안 함|수행 안 함|실행 안 함|변경하지 않음",line):
-        return True
-    if table and len(line.split())<=3:
         return True
     if re.search(r"다음처럼|처음 사용하는|자에게 추천|편리합니다|이 부분부터|하면 좋을|별도 개발 필요|연결되면|로그인하세요|변경할 수 있",line):
         return True
@@ -230,12 +256,10 @@ def extract(response, spec=None):
     focus = " ".join([(spec or {}).get("name",""),*(spec or {}).get("terms",[])])
     anchors = set(re.findall(r"[가-힣A-Za-z0-9]{2,}",focus.casefold())) - {"설정","진행","확인","작업","검토"}
     counts = table_progress(response)
-    if counts:
-        best["progress"] = (1,counts,counts)
     for key,line,detail in list(comparison(response))+list(draft_review(response)):
         if best.get(key,(0,))[0]<80:
             best[key]=(80,line,detail)
-    for i,(phrase,explicit,section,table,header) in enumerate(fragments(response)):
+    for i,(phrase,explicit,section,header) in enumerate(fragments(response)):
         cleared = CLEAR.search(phrase) and not re.search(r"못|아직|잔여|남아|필요|않|미해결|기존.*실패",phrase)
         neg = NEGATIVE.search(phrase) and not cleared
         action = ACTION.search(phrase)
@@ -259,7 +283,10 @@ def extract(response, spec=None):
             continue
         full = short(phrase)
         line = compact(full)
-        if not explicit and incidental(line,table,focus):
+        if not explicit and incidental(line,focus):
+            continue
+        if role=="progress" and not explicit and not cleared and not re.search(
+                r"함$|함\.|했|됐|되었|만들었|졌|늘어|줄어|해결|수정|통과|설치|반영|완료|구현|배포|확인|성공|제거|복구|검증|적용|도입|저장|전환|생성|끝냈",phrase):
             continue
         if not line or (not explicit and not cleared and (units(line)<8 or re.search(r"이렇게|다음처럼|다음 세 가지|그 방식|두 가지 모두|말씀|해 봤어|맞다고 봐|확인할 수 있",line) or re.fullmatch(
                 r"(?:작업 |수정 |설치 |적용 |반영 |확인 |검증 )?(?:완료|확인|통과|정상|적용|반영|진행|해결)\.",line))):
@@ -278,10 +305,13 @@ def extract(response, spec=None):
         score += 6 if re.search(r"완료|반영|배포|수정|통과|실패|미확인|필요|우선",line) else 0
         if role=="issue" and re.search(r"미확인|미검증|미해결|실패|오검출",line):
             score += 12
-        score -= min(i*.25,6) + 8*table + 7*header
+        score -= min(i*.25,6) + 7*header
         if role not in best or score>best[role][0]:
             best[role] = (score,line,phrase)
-    return {k:{"text":v[1],"detail":v[2]} for k,v in best.items()}
+    result = {k:{"text":v[1],"detail":v[2]} for k,v in best.items()}
+    if counts and "progress" in result:
+        result["progress"]["detail"] += " · "+counts
+    return result
 
 
 def classify(thread, title, preview, definitions):

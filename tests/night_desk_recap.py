@@ -24,7 +24,8 @@ def check():
 실물 위치 오차는 아직 미확인입니다.
 다음에는 같은 시편에서 위치 오차를 비교해야 합니다."""
     facts = recap.extract(report)
-    assert facts["progress"]["text"] == "저장 24건, 검출 길이 50→81 mm."
+    assert facts["progress"]["text"] == "저장 자료에서 더 긴 구간을 검출함."
+    assert all(s in facts["progress"]["detail"] for s in ("24건","50 mm","81 mm","20개"))
     assert "미확인" in facts["issue"]["text"]
     assert "위치 오차" in facts["next"]["text"]
     assert not list(recap.comparison(report.replace("81 mm", "81 ms")))
@@ -37,7 +38,7 @@ def check():
 2안을 기본으로 채택하고 3안의 비교 기능을 결합하는 방향을 추천합니다.
 운영 앱 변경이나 로봇 동작은 수행하지 않았습니다."""
     view = recap.extract(draft)
-    assert "3종 제작" in view["progress"]["text"]
+    assert "시안 3개를 만듦" in view["progress"]["text"]
     assert "2안" in view["next"]["text"] and "결합 검토" in view["next"]["text"]
     assert "issue" not in view
     with tempfile.TemporaryDirectory() as temp:
@@ -50,7 +51,7 @@ def check():
             db.execute("INSERT INTO answers VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 ("a",str(seq),seq,"one","one",project,"t1","dir","화면 설계",archive.excerpt(text),text))
         put(1,draft)
-        put(2,"장비에 직접 SSH 접속 완료")
+        put(2,"장비에 직접 SSH 접속 완료\n| 구분 | 현재 | 1안 |\n|---|---|---|\n| 작업 흐름 | 4단계 순차 진행 | 동일 |")
         put(3,"진행: 다른 프로젝트 코드 수정.","other")
         item, = recap.topic_rows(db,target)
         assert item["at"] == 1 and item["count"] == 2
