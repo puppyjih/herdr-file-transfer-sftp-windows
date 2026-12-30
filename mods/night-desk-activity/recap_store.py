@@ -90,7 +90,9 @@ def sync(history, tracked, groups):
                   row_number() OVER (PARTITION BY space_id,project ORDER BY completed DESC,rowid DESC) AS n
                   FROM answers) WHERE n=1 ORDER BY completed DESC,thread,turn""")
         catalog = CONFIG.with_name("night-desk-topics.json")
-        version = str(catalog.stat().st_mtime_ns) if catalog.is_file() else ""
+        # Refresh an already open overview after updating the installed summarizer.
+        version = "/".join(str(path.stat().st_mtime_ns) for path in
+                           (catalog, Path(__file__).with_name("recap_topics.py")) if path.is_file())
         return {"start":since,"heads":[dict(r) for r in heads],"links":config.get("links",{}),
                 "topicsVersion":version}
 

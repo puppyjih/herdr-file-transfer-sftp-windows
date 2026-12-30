@@ -30,7 +30,7 @@ def title_key(value):
     return re.sub(r"^[\u2800-\u28ff✦✧⚡●◌\s]+", "", str(value or "")).strip().casefold()
 
 
-def roots_for(state, targets):
+def root_candidates(state, targets):
     by_title = {}
     for thread, cwd, name, title in state.execute(
         "SELECT id,cwd,name,title FROM threads WHERE archived=0 AND coalesce(thread_source,'')!='subagent'"
@@ -46,8 +46,53 @@ def roots_for(state, targets):
         stripped = re.sub(r"^\[\s*[!.]\s*\]\s*(?:action required\s*\|\s*)?", "", full)
         labels = {full, stripped, full.rsplit(" | ", 1)[0], stripped.rsplit(" | ", 1)[0]}
         matches = set().union(*(by_title.get((folder, label), set()) for label in labels))
-        if folder and len(matches) == 1:
+        if folder and matches:
+            yield target, matches
+
+
+def roots_for(state, targets):
+    for target, matches in root_candidates(state, targets):
+        if len(matches) == 1:
             yield target, next(iter(matches))
+
+
+def recap_resume(home, request):
+    """Resolve an archived answer to a local Codex thread. Never launch from a saved pane address."""
+    from recap_store import DB
+    thread = request.get("thread")
+    column = {"project":"project", "space":"space_id"}.get(request.get("scope"))
+    if not column or not request.get("key") or not request.get("turn") or not isinstance(thread,str) or not re.fullmatch(
+            r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", thread):
+        return {"error":"missing"}
+    if not DB.is_file() or not (home/"state_5.sqlite").is_file():
+        return {"error":"missing"}
+    with read_only(DB) as archive:
+        source = archive.execute(f"""SELECT space_id, address FROM answers
+            WHERE thread=? AND turn=? AND {column}=?""", (thread,request["turn"],request["key"])).fetchone()
+    if not source or "/" in source[1]:
+        return {"error":"missing"}
+    with read_only(home/"state_5.sqlite") as state:
+        row = state.execute("""SELECT cwd,archived FROM threads WHERE id=?
+            AND coalesce(thread_source,'user')='user'""", (thread,)).fetchone()
+        if not row or row[1]:
+            return {"error":"archived" if row else "missing"}
+        ambiguous = False
+        for target, matches in root_candidates(state,request.get("targets",[])):
+            if thread not in matches or "/" in target["address"]:
+                continue
+            if len(matches)==1:
+                return {"thread":thread,"address":target["address"]}
+            ambiguous = True
+        if ambiguous:
+            return {"error":"ambiguous"}
+    folder = Path(row[0] or "")
+    if not folder.is_absolute() or not folder.is_dir():
+        return {"error":"folder"}
+    # Strip Windows' extended path prefix for the terminal launcher.
+    cwd = str(folder).replace("\\","/").removeprefix("//?/")
+    if cwd.startswith("UNC/"):
+        cwd = "//"+cwd[4:]
+    return {"thread":thread,"folder":cwd,"space":source[0]}
 
 
 def recorded_task(path, home):
@@ -286,7 +331,9 @@ def read_inbox(home, request):
 
 if __name__ == "__main__":
     base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
-    if sys.argv[1] == "recap-list":
+    if sys.argv[1] == "recap-resume":
+        result = recap_resume(base, json.loads(sys.argv[2]))
+    elif sys.argv[1] == "recap-list":
         from recap_store import records
         result = records(json.loads(sys.argv[2]))
     elif sys.argv[1] == "recap-result":

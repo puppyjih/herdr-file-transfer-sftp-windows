@@ -1,6 +1,6 @@
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, openOverlay, props, shared } from "herdr";
+import { appHome, checking, closeOverlay, exec, notify, openOverlay, panes, props, run, shared, setShared, spaces } from "herdr";
 
 const SNAPSHOT = "night-desk.recap.auto";
 const PAGE = 24;
@@ -36,18 +36,167 @@ export function openArchive(target, topic) {
     props:{archive:{scope,key,name:topic?.name || name,topic:topic?.id}}});
 }
 
+function liveCodex() {
+  return panes().filter(p=>p.terminal && !p.terminal.includes("/") &&
+      /codex/i.test(p.app || p.program?.key || p.program?.name || ""))
+    .map(p=>({address:p.terminal,pane:p.pane,title:p.title,cwd:p.cwd}));
+}
+
+function continueChat(owner, cx, source) {
+  if(owner.resuming || checking())return;
+  const overlay=props().overlay;
+  const python=shared(SNAPSHOT)?.python || "python";
+  const targets=liveCodex();
+  const errors={
+    missing:"이 답변의 Codex 대화를 이 PC에서 찾지 못했습니다.",
+    archived:"Codex에서 보관한 대화입니다. 보관을 해제한 뒤 다시 시도하세요.",
+    folder:"기존 대화의 작업 폴더를 찾지 못했습니다.",
+    ambiguous:"같은 폴더에 같은 이름의 대화가 여러 개라 열려 있는 창을 구분할 수 없습니다."
+  };
+  owner.resuming=source.turn;
+  cx.notify();
+  cx.spawn(async cx=>{
+    try {
+      const result=await exec(python,["-B",appHome()+"/mods/night-desk-activity/codex-children.py",
+        "recap-resume",JSON.stringify({...source,targets})],{timeout:5000});
+      if(result.code!==0)throw Error();
+      const dest=JSON.parse(result.stdout);
+      if(dest.error)throw Error(errors[dest.error]);
+      if(dest.thread!==source.thread || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(dest.thread))throw Error();
+      // Recheck after the asynchronous lookup. A pane can close or be reused
+      // while the menu is open, and Codex's spinner changes every frame.
+      const current=liveCodex();
+      const identity=p=>[p.address,p.pane,p.cwd,p.title?.replace(/^[\u2800-\u28ff✦✧⚡●◌\s]+/,"")];
+      if(JSON.stringify(current.map(identity))!==JSON.stringify(targets.map(identity)))
+        throw Error("열린 대화가 바뀌었습니다. 다시 시도하세요.");
+      if(dest.address) {
+        const live=current.find(p=>p.address===dest.address);
+        if(!live?.pane)throw Error();
+        closeOverlay(overlay);
+        run("pane.focus",{pane:live.pane});
+      } else {
+        if(!dest.folder)throw Error();
+        const space=spaces().find(s=>s.id===dest.space && !s.machine);
+        const launch={folder:dest.folder,argv:["codex","--no-daemon","resume",dest.thread]};
+        closeOverlay(overlay);
+        if(space)run("tab.new",{space:space.id,...launch});
+        else run("space.new",{machine:"",...launch});
+      }
+    } catch(error) {
+      owner.resuming=null;
+      notify({title:"대화를 이어갈 수 없습니다",body:error.message || "로컬 Codex 기록을 확인하세요.",level:"warning"});
+      cx.notify();
+    }
+  });
+}
+
 const FIELDS = [
   ["progress","진행","#94e2d5"], ["issue","문제","#f9c796"], ["next","다음","#91baff"]
 ];
 
-function topicCard(t, target, item) {
+// Filter the overview only. The source history, topic mapping and counts stay intact.
+const viewKey = target => "night-desk.recap.view." + JSON.stringify([target.scope,target.key]);
+const icon = name => svg("mods/workspace-chrome/"+name+".svg").size(14).flex_none();
+
+function topicView(key, items) {
+  const saved=shared(key);
+  const hidden=new Set(Array.isArray(saved?.hidden) ? saved.hidden : []);
+  const selected=new Set(Array.isArray(saved?.selected) ? saved.selected : []);
+  const available=items.filter(item=>!hidden.has(item.id));
+  const picked=available.filter(item=>selected.has(item.id));
+  return {hidden,available,picked,visible:picked.length ? picked : available,
+    removed:items.filter(item=>hidden.has(item.id))};
+}
+
+function saveView(key, hidden, selected) {
+  setShared(key,{hidden:[...hidden],selected:[...selected].filter(id=>!hidden.has(id))});
+}
+
+function openTopicControls(key, items, id, initial, source) {
+  // A menu opens at the pointer. Its chooser gets titles and stable IDs, never answers.
+  const popup=id!=null;
+  openOverlay({mod:"night-desk-projects",
+    ...(popup ? {kind:"popup",width:190,at:"pointer"} :
+      {kind:"dialog",width:380,height:Math.min(472,138+items.length*39)}),
+    props:{recapView:{key,id,initial,source,items:items.map(({id,name})=>({id,name}))}}});
+}
+
+export class RecapControls {
+  constructor(request, cx) {
+    this.request=request;
+    this.focus=cx.focus_handle();
+    this.focus.focus();
+    this.at=0;
+    const {key,items}=request;
+    const {picked}=topicView(key,items);
+    this.checked=new Set(picked.map(item=>item.id));
+    if(!this.checked.size && request.initial!=null)this.checked.add(request.initial);
+  }
+
+  render(t) {
+    const {key,id,items,source}=this.request;
+    const {hidden,picked,available}=topicView(key,items);
+    const close=()=>closeOverlay(props().overlay);
+    const apply=selection=>{saveView(key,hidden,selection);close();};
+    const selected=picked.map(item=>item.id);
+    const root=v_flex().id("recap-controls").track_focus(this.focus).min_h(0).w_full().bg(t.popover);
+    if(id!=null) {
+      const single=selected.length===1 && selected[0]===id;
+      const actions=[
+        ...(source ? [[this.resuming?"대화 확인 중…":source.multiple?"최근 대화 이어가기":"대화 이어가기",
+          "terminal",cx=>continueChat(this,cx,source)]] : []),
+        [single?"전체 보기":"이 작업만 보기",single?"layers":"circle-check",()=>apply(single?[]:[id])],
+        [picked.length?"선택 변경…":"여러 작업 선택…","square",()=>{
+          close();
+          openTopicControls(key,items,null,id);
+        }],
+        ["요약에서 숨기기","minus",()=>{hidden.add(id);apply(selected);}]
+      ];
+      return root.p(5).on_key_down((e,cx)=>{
+        if(this.resuming)return;
+        if(e.key==="down" || e.key==="up")this.at=(this.at+(e.key==="down"?1:actions.length-1))%actions.length;
+        else if(e.key==="enter")actions[this.at][2](cx);
+        else if(e.key==="escape")close();
+        else return;
+        cx.stop_propagation();cx.notify();
+      }).children(actions.map(([name,glyph,run],i)=>row().id("recap-action-"+i).h(32).px(9).rounded(6)
+        .when(i===this.at,el=>el.bg(t.selected)).hover(s=>s.bg(t.raised)).cursor_pointer()
+        .on_click((_e,cx)=>{cx.stop_propagation();if(!this.resuming)run(cx);})
+        .child(icon(glyph).text_color(glyph==="minus"?"#f9c796":glyph==="terminal"?t.accent:t.muted))
+        .child(label(name,t.foreground,13))));
+    }
+    const choices=available.filter(item=>this.checked.has(item.id));
+    const list=v_flex().id("recap-choices").min_h(0).flex_1().gap(4).overflow_y_scrollbar();
+    for(const item of available) {
+      const checked=this.checked.has(item.id);
+      list.child(row().id("choose-"+item.id).h(35).px(9).rounded(6)
+        .when(checked,el=>el.bg(t.selected)).hover(s=>s.bg(t.raised)).cursor_pointer()
+        .on_click((_e,cx)=>{
+          if(checked)this.checked.delete(item.id);else this.checked.add(item.id);
+          cx.notify();
+        })
+        .child(icon(checked?"circle-check":"square").text_color(checked?t.accent:t.muted))
+        .child(label(item.name,t.foreground,13).flex_1().tooltip(item.name)));
+    }
+    return root.h_full().p(15).gap(10)
+      .child(label("요약에 표시할 작업",t.foreground,15).font_semibold().flex_none())
+      .child(list)
+      .child(row().child(button("cancel","취소",t,close)).child(div().flex_1())
+        .when(!!choices.length,el=>el.child(button("apply",choices.length+"개만 보기",t,
+          ()=>apply(choices.map(item=>item.id))).bg(t.selected)))
+        .when(!choices.length,el=>el.child(label("작업을 선택하세요",t.muted))));
+  }
+}
+
+function topicCard(t, target, item, menu) {
   const card=v_flex().id("topic-"+item.id).min_w(0).flex_none().gap(7).p(11).rounded(9)
     .border_1().border_color(t.border).bg(t.surface)
     .cursor_pointer().hover(s=>s.border_color("#5b6989"))
+    .on_mouse_down("right",(_e,cx)=>{cx.stop_propagation();menu();})
     .on_click(()=>openArchive(target,item));
   card.child(row().gap(5).mb(2)
     .child(label(item.name,t.foreground,14).font_semibold().flex_1()
-      .tooltip(item.name+" · 원문 "+item.count+"건 보기"))
+      .tooltip(item.name+" · 원문 "+item.count+"건 보기 · 우클릭으로 대화 이어가기 및 표시 설정"))
     .child(label(when(item.at),t.muted,10.5).flex_none()));
   for(const [key,name,color] of FIELDS) {
     const field=item.lines[key];
@@ -75,6 +224,7 @@ export class RecapOverview {
     if(this.scopeKey!==scopeKey || !target.count) {
       this.items=[];
       this.more=false;
+      this.showHidden=false;
       this.scopeKey=scopeKey;
     }
     this.signature=signature;
@@ -108,10 +258,37 @@ export class RecapOverview {
       .child(button("retry","다시 읽기",t,()=>this.load(target,snapshot,true))));
     if(!this.items.length && this.loading)body.child(label("작업을 정리하고 있습니다…",t.muted));
     if(!target.count && !snapshot?.error)body.child(label("새 답변이 끝나면 작업별로 정리됩니다.",t.muted));
+    const key=viewKey(target);
+    const {hidden,available,picked,visible,removed}=topicView(key,this.items);
+    if(picked.length || removed.length)body.child(row().gap(2)
+      .when(!!picked.length,el=>el
+        .child(button("pick","선택 "+picked.length+"개",t,()=>openTopicControls(key,available)).bg(t.selected))
+        .child(button("reset","전체 보기",t,()=>saveView(key,hidden,[]))))
+      .child(div().flex_1())
+      .when(!!removed.length,el=>el.child(button("hidden",this.showHidden?"숨김 접기":"숨김 "+removed.length+"개",
+        t,cx=>{this.showHidden=!this.showHidden;cx.notify();}))));
+    if(this.showHidden && removed.length) {
+      const list=v_flex().flex_none().gap(4).p(8).rounded(8).bg(t.surface);
+      for(const item of removed)list.child(row()
+        .child(label(item.name,t.muted).flex_1().tooltip(item.name))
+        .child(button("restore-"+item.id,"복원",t,cx=>{
+          hidden.delete(item.id);
+          if(removed.length===1)this.showHidden=false;
+          saveView(key,hidden,picked.map(p=>p.id));
+          cx.notify();
+        })));
+      body.child(list);
+    }
+    if(!visible.length && removed.length && !this.showHidden)
+      body.child(label("모두 숨겼습니다. 숨김 목록에서 복원할 수 있습니다.",t.muted));
     const limit=4;
-    for (const item of this.items.slice(0,this.more?undefined:limit)) body.child(topicCard(t,target,item));
-    if(this.items.length>limit)body.child(row().justify_center().child(button("more",
-      this.more?"최근 "+limit+"개만 보기":"다른 작업 "+(this.items.length-limit)+"개 보기",t,cx=>{this.more=!this.more;cx.notify();})));
+    for(const item of visible.slice(0,this.more || picked.length?undefined:limit)) {
+      const source=item.latest && {scope:target.scope,key:target.key,thread:item.latest.thread,
+        turn:item.latest.turn,multiple:item.threads.length>1};
+      body.child(topicCard(t,target,item,()=>openTopicControls(key,available,item.id,null,source)));
+    }
+    if(!picked.length && visible.length>limit)body.child(row().justify_center().child(button("more",
+      this.more?"최근 "+limit+"개만 보기":"다른 작업 "+(visible.length-limit)+"개 보기",t,cx=>{this.more=!this.more;cx.notify();})));
     body.child(row().gap(3)
       .when(!!target.count,el=>el.child(button("all","답변 원문 "+target.count+"건",t,()=>openArchive(target))))
       .child(div().flex_1())
@@ -163,7 +340,10 @@ export class RecapHistory {
       list.child(v_flex().id("auto-row-"+item.thread+"-"+item.turn).p(12).gap(7).min_w(0).flex_none().rounded(7)
         .bg(t.surface).cursor_pointer().hover(s=>s.bg(t.raised)).on_click(()=>show(item,snapshot?.python))
         .child(row().child(label(item.title,t.foreground,14).font_semibold().flex_1())
-          .child(label(when(item.at),t.accent).flex_none()))
+          .child(label(when(item.at),t.muted).flex_none())
+          .child(button("resume-"+item.thread+"-"+item.turn,this.resuming===item.turn?"확인 중…":"대화 이어가기",t,
+            cx=>continueChat(this,cx,{scope:this.target.scope,key:this.target.key,thread:item.thread,turn:item.turn}))
+            .tooltip("이 답변이 속한 대화의 최신 상태에서 계속합니다")))
         .child(div().text_size(13).line_height("19px").text_color(t.muted).child(item.preview)));
     }
     return v_flex().size_full().min_h(0).gap(12).p(16).bg(t.chrome)

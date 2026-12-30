@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { Handoff } from "./handoff.js";
-import { archiveScope, openArchive, RecapOverview, RecapHistory } from "./auto-recap.js";
+import { archiveScope, openArchive, RecapOverview, RecapHistory, RecapControls } from "./auto-recap.js";
 import { h_flex, v_flex, InputState, Input, TextView } from "gpui-base";
 import { theme, props, run, layout, window, spaces, focused, shared, setShared, pickFolder, checking,
   appHome, readTextFile, writeTextFile, notify } from "herdr";
@@ -91,6 +91,10 @@ function showMemory(p) {
 
 export default class Projects extends View {
   init(_props, cx) {
+    if (props()?.recapView) {
+      this.recapControls = new RecapControls(props().recapView,cx);
+      return;
+    }
     if (props()?.archive) {
       this.historyWindow = new RecapHistory(props().archive,cx);
       return;
@@ -465,6 +469,7 @@ export default class Projects extends View {
   }
 
   render() {
+    if (this.recapControls) return this.recapControls.render(theme());
     if (this.historyWindow) return this.historyWindow.render(theme());
     if (this.handoff) return this.handoff.render(theme());
     return this.panel ? this.memory(theme()) : this.launcher(theme());

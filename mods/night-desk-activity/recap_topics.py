@@ -14,10 +14,10 @@ LABEL = re.compile(
     r"^(진행(?: 상황| 현황| 내용)?|작업 결과|결과|완료|현황|문제(?:점)?|이슈|남은 문제|주의|제약|"
     r"다음(?: 단계|에 할 일| 할 일| 작업| 조치)?|할 일|후속 작업|TODO|Progress|Issue|Next(?: steps)?)"
     r"\s*(?:[·:：—–-]\s*|$)", re.I)
-NEGATIVE = re.compile(r"미확인|미해결|미검증|미시험|미완료|미지원|불가|불안정|부족|실패|오검출|누락|"
+NEGATIVE = re.compile(r"미확인|미해결|미검증|미시험|미완료|미지원|불가|불안정|부족|실패(?!율|하면)|오검출|누락|"
                       r"오류|에러|시간 초과|아직|막혀|막힘|남아|남았|않았|못했|불일치|우려|안 됨|안 되|한계|미적용|위험|"
-                      r"미검출|지연|실행 불|발생|중단|보류|재발|미완|미동작|잘못|불량|끊김|문제가|안 됩니다|되지 않")
-POSITIVE = re.compile(r"완료|통과|성공|반영|적용|배포|설치|구현|수정|추가|개선|검증|확인|재현|"
+                      r"미검출|지연|실행 불|발생(?!률)|중단|보류|재발|미완|미동작|잘못|불량|끊김|문제가|안 됩니다|되지 않")
+POSITIVE = re.compile(r"완료|통과|성공(?!률)|반영|적용|배포|설치|구현|수정|추가|개선|검증|확인|재현|"
                       r"측정|정상|연결|전환|변경|비교|복원|결정|해결|조사|분석|정리|작성|제거|일치|선정|진행|설계|제작|만들었|구축|채택|선정|검토")
 ACTION = re.compile(r"^(?:다음(?:에|은|으로|에는| 단계| 작업)|이후 |먼저 |우선 )|"
                     r"해야 (?:합|해|돼|할)|필요(?:합|해|합니다|하|가|[. ]|$)|권장|추천|우선(?:입|이)|예정|하면 (?:됩|돼|좋)")
@@ -32,7 +32,7 @@ ENDINGS = [
     (r"하는 (?:게|것이) (?:좋겠습니다|낫습니다|좋습니다)$", " 검토"),
     (r"(?:하는 것|할 것|할 예정)(?:입니다|이에요|이야|이다)$",""),
     (r"(?:하면 좋겠습니다|하는 게 좋습니다|하는 게 우선입니다|하는 것이 우선입니다)$",""),
-    (r"(?:되었습니다|했습니다|됐습니다|했어|됐어|했어요|됐어요)$",""),
+    (r"(?:되었습니다|했습니다|됐습니다|했어|됐어|했어요|됐어요|했고|됐고|했으며|했지만|됐지만)$",""),
     (r"(?:(?:을|를|은|는) )?진행하지 (?:못했|않았)(?:습니다|어요|어)?$", " 미진행"),
     (r"하지 (?:못했|않았)(?:습니다|어요|어)?$", " 안 함"),
     (r"하지 (?:못합|않습)니다$", " 안 됨"),
@@ -90,13 +90,44 @@ def compact(s):
     return s if units(s)<=42 else ""
 
 
+HEADING = re.compile(r"^(#{1,6})\s+(.+)")
+PLAN = re.compile(r"앞으로|다음 단계|다음 작업|후속|우선순위|할 일|예정|추천|제안|시험 계획|검증 계획")
+STEP = re.compile(r"^(?:[①-⑳]|\d+[.)]|\d+단계[.·:— -]*)\s*(.+)")
+
+
+def separate_plan(text):
+    """Keep a roadmap's headings, bullets and target tables out of observed results."""
+    report, steps, bullets = [], [], []
+    depth = None
+    for raw in text.splitlines():
+        line = normalize(raw)
+        h = HEADING.match(line)
+        if h:
+            if depth and len(h[1]) <= depth:
+                depth = None
+            if PLAN.search(h[2]) and not re.search("결과|실적|완료", h[2]):
+                depth = len(h[1])
+        if depth:
+            step = STEP.match(h[2] if h else line)
+            if step and (not h or len(h[1]) > depth):
+                steps.append(step[1])
+            elif not h and re.match(r"^[-+] ",line):
+                bullets.append(line[2:])
+            # Explicit status statements can follow the last checklist.
+            if not LABEL.match(line) and not re.search(r"^(?:아직|실제로|현재|이미) .*(?:미적용|않았|완료|남았|실패)", line):
+                report.append("")
+                continue
+        report.append(raw)
+    return "\n".join(report), steps or bullets
+
+
 def fragments(text):
     section = None
     for raw in re.sub(r'(?s)\x60{3}.*?\x60{3}', '', text).splitlines():
         raw = raw.strip()
-        if not raw or raw.startswith((">", "![", "http", "\ue200")) or LINK.fullmatch(raw):
+        if not raw or raw.startswith((">", "![", "http", "\ue200")) or not LINK.sub("",raw).strip(" ·|,"):
             continue
-        header = raw.startswith("#")
+        header = bool(HEADING.match(raw))
         line = normalize(re.sub(r"^(?:#{1,6}\s*|[-+*]\s+|\d+[.)]\s+)+", "", raw))
         if not line or re.search(r"(?:https?://|[A-Z]:[\\/]|/(?:home|var|mnt|etc)/|[\\/]\S+[\\/]\S+)",line):
             continue
@@ -125,7 +156,7 @@ def fragments(text):
                 continue
         if header and not explicit:
             continue
-        for phrase in re.split(r"(?<=[.!?。])\s+|(?:했지만|됐지만|했고|했으며|됐고|되었고)\s+",line):
+        for phrase in re.split(r"(?:(?<=[.!?。])|(?<=[했됐]고)|(?<=했으며)|(?<=[했됐]지만))\s+",line):
             if not phrase or phrase.endswith("?") or re.search("새로고침|누르면|죄송|미안|양해|참고로|다시 말씀",phrase):
                 continue
             yield phrase,explicit,section,header
@@ -188,8 +219,8 @@ def comparison(response):
                 for line in block[0].splitlines()]
         if len(rows[0])!=3:
             continue
-        _, before, after = rows[0]
-        if not re.search("기존|수정 전|변경 전|적용 전|이전|^전$",before) or not re.search(
+        metric, before, after = rows[0]
+        if not re.search("기존|수정 전|변경 전|적용 전|이전|^전$|^현재$",before) or not re.search(
                 "복원|수정|변경|적용|현재|개선|이후|^후$",after):
             continue
         context = response[max(0,block.start()-130):block.start()].strip().split("\n")[-1]
@@ -200,6 +231,7 @@ def comparison(response):
             prefix = "저장 자료에서 "
         elif "오프라인" in context:
             prefix = "오프라인 시험에서 "
+        hypothetical = bool(re.search("가정|예상|추정|예측|목표", after))
         for cells in rows[2:]:
             if len(cells)!=3 or cells[1]==cells[2]:
                 continue
@@ -208,12 +240,24 @@ def comparison(response):
             if not all(nums) or nums[0][2]!=nums[1][2] or not re.search("[가-힣a-zA-Z]",label):
                 continue
             unit = nums[0][2] or ""
+            detail = f"{context} {metric} · {label} · {before} {left} → {after} {right}"
+            if hypothetical:
+                # A projected change is never a measured improvement.
+                if unit and re.search("편차|오차|길이|시간|성공률|실패율", metric+label):
+                    subject = label if re.search("편차|오차|길이|시간|률",label) else label+" "+metric
+                    scope = "보정 가정" if "보정" in after and "가정" in after else after
+                    line = f"{subject} {nums[0][1]}→{nums[1][1]}{unit}({scope})."
+                    if units(line)<=42:
+                        yield "progress",line,detail
+                continue
             line = comparison_sentence(label,nums[0][1],nums[1][1],unit)
+            if not line and unit=="%" and re.search("성공률|실패율|발생률|정확도|검출률",label):
+                line = f"{label} {left}→{right}."
             if not line:
                 continue
             line = prefix+line
             if units(line)<=44:
-                yield "progress",line,f"{context} {label} · {before} {left} → {after} {right}"
+                yield "progress",line,detail
 
 
 def draft_review(response):
@@ -236,6 +280,116 @@ def draft_review(response):
             yield "next",line,choice[0]
 
 
+def git_report(report):
+    """Keep committed, published and remaining work distinct, including the units."""
+    text = normalize(report)
+    done = re.search(r"(\d+)개\s*커밋(?:을|을 추가로)?\s*(?:완료했|만들었|생성했|했습니다)",text)
+    if not done:
+        return
+    branch = re.search(r"([\w./-]+) 브랜치에",text[:done.start()])
+    total = re.search(r"총 (\d+)개 커밋(?:입니다|이에요| 완료)",text)
+    local = re.search(r"(?:push|푸시)(?:는|를)? (?:하지 않았|안 했|못했|보류)",text,re.I)
+    line = f"{done[1]}건 커밋"
+    if total and int(total[1]) >= int(done[1]):
+        line += f"(누적 {total[1]}건)"
+    if local:
+        line += ". 푸시 전"
+    if branch and units(branch[1]+" "+line+".") <= 42:
+        line = branch[1]+" "+line
+    detail = text[:done.start()]+done[1]+"개 커밋 완료"
+    if total:
+        detail += " · "+total[1]+"개 누적"
+    if local:
+        detail += " · 푸시 전"
+    yield "progress",line+".",detail
+    for block in re.finditer(r"(?m)^.*남은 미커밋.*\n(?:[ \t]*\n)*((?:^[ \t]*\|[^\n]+(?:\n|$)){3,})",report):
+        rows = [[normalize(v) for v in raw.strip().strip("|").split("|")]
+                for raw in block[1].splitlines()]
+        titles, totals = rows[0], rows[-1]
+        if not titles or titles[-1] not in ("합계","파일 수") or "합계" not in totals[:-1]:
+            continue
+        n = re.fullmatch(r"(\d[\d,]*)개", totals[-1])
+        if not n or any(len(r)!=len(titles) or not re.fullmatch(r"\d[\d,]*개",r[-1]) for r in rows[2:-1]):
+            continue
+        count = sum(int(r[-1][:-1].replace(",","")) for r in rows[2:-1])
+        if count and count==int(n[1].replace(",","")):
+            yield "issue", f"아직 커밋하지 않은 파일 {n[1]}개.", normalize(block[0])
+    plan = re.search(r"남은 (?:작업|변경)(?:은|을)?\s*(\d+)개 커밋으로 (?:정리|분리|나눌)",text)
+    if plan:
+        yield "next", f"남은 변경을 커밋 {plan[1]}개로 분리 검토.", plan[0]
+
+
+CHANGE = re.compile(r" (추가|이동|변경|분리|통합|제거|복원|수정|개선|배치|표시|구분|삭제|적용|구현|교체|확대|축소|정리|도입)"
+                    r"(하고|했습니다|합니다|했어요|했어|했으며|했고|했지만|함)?$")
+
+
+def change_summary(report):
+    """Find the object and outcome inside change bullets, before applying the width limit."""
+    for raw in report.splitlines():
+        if not re.match(r"^\s*(?:[-*+]|\d+[.)])\s+",raw):
+            continue
+        line=normalize(re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+","",raw)).split(". ",1)[0].rstrip(".")
+        if re.search(r"예정|제안|추천|가정|예시|해야|필요|미적용|않았|없으면|할 수 있|방법|://",line):
+            continue
+        # Stop at a completed change even when another clause follows it.
+        clause=re.split(r"(?<=하고) |(?<=했고) |(?<=했으며) |(?<=했지만) ",line,1)[0]
+        clause=re.sub(r"^([^—]{2,14}) — ",r"\1 ",clause)
+        if not CHANGE.search(clause):
+            continue
+        clause=CHANGE.sub(r" \1",clause)
+        clause=clause.replace("독립된 토글로 변경","별도 스위치로 분리")
+        clause=re.sub(r"^(.+) 그룹[을를] 선택한 (.+?) 이름 바로 아래에 표시",r"\2 이름 아래 \1 표시",clause)
+        clause=re.sub(r"^(.+) 그룹[은는] (.+?) 탭에서만 표시",r"\2 탭에서만 \1 표시",clause)
+        clause=re.sub(r"^(.+?) 기존 (.+?) 형태를 복원",r"\1 기존 \2 복원",clause)
+        brief=compact(clause+".")
+        if brief and units(brief)>=14:
+            yield "progress",brief,line
+
+
+def report_facts(report, steps):
+    text=normalize(report)
+    yield from git_report(report)
+    # A longer response may have a generic opening and a much more specific changelog.
+    yield from change_summary(report)
+    candidate = re.search(r"([가-힣]+ 후보) (\d+)건(?:에서| 중) (\d+)건[은이가] (.{1,12}?)(?: 평면)?보다 (낮|높)게 추정",text)
+    if candidate and 0 < int(candidate[3]) <= int(candidate[2]):
+        subject,total,part,ref,direction=candidate.groups()
+        yield "issue", f"후보 {total}건 중 {part}건을 {ref}보다 {direction}게 추정.", candidate[0]
+        yield "issue", f"{subject} {part}/{total}건이 {ref}보다 {direction}게 추정됨.", candidate[0]
+    tests = re.search(r"((?:자동 |단위 |통합 |UI )?(?:시험|테스트))(?:은|는)? ((?:변경|수정) 전후 (?:동일하게 |모두 )?)?(\d[\d,]*)(건|개) 중 (\d[\d,]*)\4 통과",text)
+    if tests:
+        name,same,n,unit,p=tests.groups()
+        total,passed = int(n.replace(",","")),int(p.replace(",",""))
+        if 0<=passed<=total and total>0:
+            if passed<total:
+                prefix="변경 전후 " if same else ""
+                yield "issue", f"{prefix}{name} {n}{unit} 중 {total-passed}{unit} 미통과.",tests[0]
+            else:
+                yield "passed",f"{name} {n}{unit} 모두 통과.",tests[0]
+            yield "progress",f"{name} {n}{unit} 중 {p}{unit} 통과.", tests[0]
+    for i,step in enumerate(steps):
+        step=step.rstrip(".")
+        if re.search(r"(구현|적용|검증|측정|수정|변경|테스트|비교|점검|보정|재시험|추가|분리|배포)$",step):
+            if i+1<len(steps) and re.search(r"(시험|검증|측정|테스트)$",steps[i+1]):
+                yield "next",f"{step} 후 {steps[i+1]}.", " → ".join(steps[i:i+2])
+            yield "next",step+".",step
+            break
+
+
+def verification_stage(report):
+    """An explicit deployment boundary matters more than a hypothetical metric."""
+    match = re.search(
+        r"(?m)(?:^|[.!?]\s+)(?:아직 |현재 )?([가-힣A-Za-z0-9· ]{2,14}?)[은는] "
+        r"(오프라인|시뮬레이션|모의|저장 자료) (검증|시험|테스트)(?: 상태이고|만 진행했고|만 했고|까지 마쳤고),? "
+        r"(?:실제 |운영 )?(앱|장비|서버|서비스|현장)(?:에는|에) (적용|배포|반영)하지 않았[^.\n]*",
+        "\n".join(normalize(line) for line in report.splitlines()))
+    if not match:
+        return None
+    subject,scope,action,target,verb=match.groups()
+    text=compact(f"{subject} {scope} {action}. {target} 미{verb}.")
+    return (text,match[0].strip(". ")) if text else None
+
+
 def incidental(line, focus):
     # Don't let access instructions displace the work done on the machine.
     if re.search(r"비밀번호|자격 증명|인증 토큰|다시 묻지|저한테|알려주세요|눌러주세요",line):
@@ -247,7 +401,11 @@ def incidental(line, focus):
         return True
     if re.search(r"다음처럼|처음 사용하는|자에게 추천|편리합니다|이 부분부터|하면 좋을|별도 개발 필요|연결되면|로그인하세요|변경할 수 있",line):
         return True
-    return bool(re.fullmatch(r"(?:(?:WELD|Weld|ONE) )?(?:장비|앱|서버)(?:에|에서) (?:적용|반영)(?:하고 재시작까지)?(?: 완료)?\.",line))
+    if re.search(r"몇 가지|어느 정도|그 이후|다음과 같|다음 조합|그 부분|이 부분|그다음|해보면|(?:실패|성공)하면|다시 접속해서 확인|잘못 이해|잘못 해석|잘못 설명",line):
+        return True
+    return bool(re.fullmatch(
+        r"(?:\S+ ){0,2}(?:실장비 )?(?:장비|앱|서버|화면|코드)(?:에|에서) (?:수정(?:사항)?[을를]? |변경 사항[을를]? )?"
+        r"(?:적용|반영|수정)(?:하고 재시작까지)?(?: 완료)?\.",line))
 
 
 def extract(response, spec=None):
@@ -255,11 +413,24 @@ def extract(response, spec=None):
     best = {}
     focus = " ".join([(spec or {}).get("name",""),*(spec or {}).get("terms",[])])
     anchors = set(re.findall(r"[가-힣A-Za-z0-9]{2,}",focus.casefold())) - {"설정","진행","확인","작업","검토"}
-    counts = table_progress(response)
-    for key,line,detail in list(comparison(response))+list(draft_review(response)):
-        if best.get(key,(0,))[0]<80:
-            best[key]=(80,line,detail)
-    for i,(phrase,explicit,section,header) in enumerate(fragments(response)):
+    response = re.sub(r"(?s)\x60{3}.*?\x60{3}", "", response)
+    report,steps = separate_plan(response)
+    counts = table_progress(report)
+    stage=verification_stage(report)
+    comparisons=list(comparison(report))
+    if stage:
+        summary,proof=stage
+        projection=next((d for _,_,d in comparisons if "가정" in d),"")
+        best["progress"]=(80,summary,proof+(" · "+projection if projection else ""))
+    for source in (comparisons, draft_review(response), report_facts(report,steps)):
+        for key,line,detail in source:
+            if units(line)<=44 and key not in best and not incidental(line,focus):
+                best[key]=(80,line,detail)
+    for i,(phrase,explicit,section,header) in enumerate(fragments(report)):
+        if re.search(r"(?:률|율|편차|정확도|관련 사항|검증 결과|시험 결과|반영 기록|테스트 결과|검증 화면)[.]?$",phrase) and not re.search(r"\d+[%회건개]",phrase):
+            continue
+        if not explicit and re.search(r"제외했|그대로 유지|변경하지 않|실행하지 않|수행하지 않|접속해서 확인|(?:커밋|push|푸시)(?:은|는|을|를)? 하지 않",phrase,re.I):
+            continue
         cleared = CLEAR.search(phrase) and not re.search(r"못|아직|잔여|남아|필요|않|미해결|기존.*실패",phrase)
         neg = NEGATIVE.search(phrase) and not cleared
         action = ACTION.search(phrase)
@@ -275,7 +446,7 @@ def extract(response, spec=None):
             role = "next"
         elif cleared:
             role = "issue" if re.search(r"없|0건",phrase) else "progress"
-        elif section:
+        elif section and (section != "issue" or re.search(r"문제|미커밋|남음|제약|어렵|낮음|높음",phrase)):
             role = section
         elif POSITIVE.search(phrase):
             role = "progress"
@@ -283,7 +454,12 @@ def extract(response, spec=None):
             continue
         full = short(phrase)
         line = compact(full)
-        if not explicit and incidental(line,focus):
+        if incidental(line,focus):
+            continue
+        if role=="next" and not explicit and not re.search(
+                r"비교|대조|측정|계측|검증|선택|확인|재현|시험|적용|검토|테스트|구현|추가|수정|변경|분리|조정|설치|배포|복구|실행|교체|재시도|해결|보정|제거|점검|없",line):
+            continue
+        if role=="issue" and not explicit and re.fullmatch(r"(?:기존 )?실패 \d+[개건](?:은|는)? (?:변경 전과 )?동일\.",line):
             continue
         if role=="progress" and not explicit and not cleared and not re.search(
                 r"함$|함\.|했|됐|되었|만들었|졌|늘어|줄어|해결|수정|통과|설치|반영|완료|구현|배포|확인|성공|제거|복구|검증|적용|도입|저장|전환|생성|끝냈",phrase):
@@ -309,6 +485,23 @@ def extract(response, spec=None):
         if role not in best or score>best[role][0]:
             best[role] = (score,line,phrase)
     result = {k:{"text":v[1],"detail":v[2]} for k,v in best.items()}
+    passed = result.pop("passed",None)
+    if passed and "progress" in result:
+        # Bind the result to its test suite and sample size, even when the
+        # visible line describes the feature that changed.
+        result["progress"]["passed"]=passed["text"].removesuffix(" 모두 통과.")
+        if passed["detail"]!=result["progress"]["detail"]:
+            result["progress"]["detail"]+=" · "+passed["detail"]
+    if "next" not in result and not steps:
+        # Only propose a follow-up when this reply identifies a gap in test coverage.
+        mock = re.search(r"(?:^|[.,] )([가-힣A-Za-z0-9· ]{2,13}?)(?:은|는|을|를) 모의 데이터로(?:만)? (?:확인|검증|시험)했", normalize(report))
+        if mock and not re.search(r"실제 데이터로|실데이터로|실측 데이터로|재검증 불필요",report):
+            proof=mock[0].lstrip("., ")+"음"
+            if not re.search(r"(?:시험|테스트) 결과.{0,10}동일",report):
+                result.setdefault("issue",{"text":f"{mock[1]} 검증에 모의 데이터 사용.","detail":proof})
+            text=compact(f"실제 데이터로 {mock[1]} 재검증 제안.")
+            if text:
+                result["next"]={"text":text,"detail":"모의 시험 범위에서 도출한 제안 · "+proof,"suggestion":True}
     if counts and "progress" in result:
         result["progress"]["detail"] += " · "+counts
     return result
@@ -326,6 +519,7 @@ def classify(thread, title, preview, definitions):
         return top
     label = normalize(title) or "제목 없는 작업"
     key = label.casefold() if label.casefold() not in ("codex","제목 없는 작업","새 대화") else thread
+    label = re.sub(r"^확인\s+(.+?)의 Git 상태$", r"\1 · Git 상태", label, flags=re.I)
     return {"id":"thread:"+key, "name":label}
 
 
@@ -336,6 +530,14 @@ def update_lines(fields, update, thread, turn, at):
         if key in update or key not in fields or not progress:
             continue
         prior = fields[key]["text"]
+        if key=="issue" and "미통과" in prior:
+            suite=prior.removeprefix("변경 전후 ").split(" 중 ",1)[0]
+            if update["progress"].get("passed")==suite:
+                fields.pop(key)
+            continue
+        if fields[key].get("suggestion"):
+            fields.pop(key)
+            continue
         terms = set(re.findall(r"[가-힣A-Za-z0-9]{2,}",prior)) - {
             "필요","진행","추가","예정","실패","확인","완료","남음","미확인","미검증","기존","미시험"}
         if not terms:
@@ -370,6 +572,9 @@ def topic_rows(db, request, index_only=False):
         item["last"] = turn
         if index_only:
             continue
+        # Distinct threads are in first-seen order. Resume the latest actual
+        # reply even when an earlier answer supplied the visible summary.
+        item["latest"] = {"thread":thread, "turn":turn}
         # A reviewed note belongs to one specific answer. Any later replies
         # update that topic normally. No baseline applies to a different archive.
         note = spec.get("checkpoints",{}).get(turn)
